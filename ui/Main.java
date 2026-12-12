@@ -7,14 +7,14 @@ import android.graphics.drawable.*;
 import android.os.*;
 import android.view.*;
 import android.widget.*;
-import java.io.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.*;
 
 public class Main extends Activity {
     static final int INK = 0xff101728, SUB = 0xff556579, BLUE = 0xff00796e, BG = 0xfff2f5f9;
     Config c;
     int page;
-    LinearLayout root, body, tabs;
+    LinearLayout body, tabs;
     TextView status, details, attach;
     ScrollView scroll;
     int dp(int x) { return Math.round(x * getResources().getDisplayMetrics().density); }
@@ -37,10 +37,7 @@ public class Main extends Activity {
         heading.setPadding(dp(6), dp(16), 0, dp(8));
         body.addView(heading);
         LinearLayout l = box(1);
-        GradientDrawable g = new GradientDrawable();
-        g.setCornerRadius(dp(18));
-        g.setColor(Color.WHITE);
-        l.setBackground(g);
+        l.setBackground(rounded(Color.WHITE, 18));
         body.addView(l);
         return l;
     }
@@ -68,48 +65,65 @@ public class Main extends Activity {
         });
         parent.addView(s);
     }
+    private boolean loadingApps;
     void chooseApps() {
-        PackageManager pm = getPackageManager();
+        if (loadingApps)
+            return;
+        loadingApps = true;
+        CompletableFuture.supplyAsync(this::listApps).whenCompleteAsync((list, error) -> {
+            loadingApps = false;
+            if (isFinishing() || isDestroyed() || page != 2)
+                return;
+            if (error == null)
+                showApps(list);
+            else
+                Toast.makeText(this, "无法读取应用清单", Toast.LENGTH_SHORT).show();
+        }, getMainExecutor());
+    }
+    Map<String, String> listApps() {
         Map<String, String> list = new TreeMap<>();
-        for (ResolveInfo r : pm.queryIntentActivities(
-                 new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)) {
+        PackageManager pm = getPackageManager();
+        Intent launch = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        for (ResolveInfo r : pm.queryIntentActivities(launch, 0)) {
             String id = r.activityInfo.packageName;
             if (!id.equals(getPackageName()) && r.activityInfo.applicationInfo.uid >= 10000)
                 list.put(id, r.loadLabel(pm).toString());
         }
+        return list;
+    }
+    void showApps(Map<String, String> list) {
         for (String id : c.apps)
             list.putIfAbsent(id, id);
         List<String> ids = new ArrayList<>(list.keySet());
-        ids.sort(Comparator.comparing((String s) -> !c.apps.contains(s)).thenComparing(list::get));
-        String[] labels = new String[ids.size()];
-        for (int i = 0; i < labels.length; i++)
-            labels[i] = list.get(ids.get(i));
-        boolean[] selected = new boolean[ids.size()];
-        for (int i = 0; i < selected.length; i++)
-            selected[i] = c.apps.contains(ids.get(i));
-        new AlertDialog.Builder(this)
-            .setTitle("选择生效应用")
-            .setMultiChoiceItems(labels, selected, (d, i, b) -> selected[i] = b)
+        ids.sort(Comparator.comparing((String id) -> !c.apps.contains(id)).thenComparing(list::get));
+        String[] labels = ids.stream().map(list::get).toArray(String[]::new);
+        boolean[] checked = new boolean[ids.size()];
+        Arrays.fill(checked, 0, c.apps.size(), true);
+        new AlertDialog.Builder(this).setTitle("选择生效应用")
+            .setMultiChoiceItems(labels, checked, (d, i, on) -> checked[i] = on)
             .setNegativeButton("取消", null)
-            .setPositiveButton("保存",
-                               (d, w) -> {
-                                   c.apps.clear();
-                                   for (int i = 0; i < selected.length; i++)
-                                       if (selected[i])
-                                           c.apps.add(ids.get(i));
-                                   save();
-                                   render();
-                               })
-            .show();
+            .setPositiveButton("保存", (d, w) -> {
+                c.apps.clear();
+                for (int i = 0; i < checked.length; i++)
+                    if (checked[i]) c.apps.add(ids.get(i));
+                applySettings();
+            }).show();
+    }
+    void applySettings() {
+        save();
+        render();
     }
     final Handler settingsHandler = new Handler(Looper.getMainLooper());
     final Runnable commitSettings = this::save;
     void save() {
         settingsHandler.removeCallbacks(commitSettings);
-        if (c.save())
+        if (c.save()) {
             Engine.refresh();
-        else
+        } else {
+            c = new Config(this);
+            render();
             Toast.makeText(this, "无法保存设置", Toast.LENGTH_SHORT).show();
+        }
     }
     void shortcuts() {
         LinearLayout k = group("系统快捷键");
@@ -120,8 +134,7 @@ public class Main extends Activity {
             this::chooseApps);
         note("仅在选中的应用处于前台时，按物理键位转发 HB416 输入。适合 RustDesk "
              + "等远控应用。普通应用可能无法识别部分快捷键。");
-        int cmd = Arrays.asList(Options.id).indexOf("cmd");
-        toggle(group("按键映射"), Options.label[cmd], c.values[cmd] == 1, () -> c.values[cmd] ^= 1);
+        optionSwitch(group(Options.group[Options.cmd]), Options.cmd);
         note("使用 HB416 的 HID 0x07 / 0xB1 键作为左 "
              + "Command，按住可配合其他键。此映射对所有应用生效。");
     }
@@ -131,18 +144,13 @@ public class Main extends Activity {
         for (int i = 0; i < 4; i++) {
             final int j = i;
             int pos = Math.max(0, Arrays.asList(Catalog.actions).indexOf(c.gestures[i]));
-            row(g, names[i], Catalog.actionsText[pos],
-                ()
-                    -> new AlertDialog.Builder(this)
-                           .setTitle("三指" + names[j])
-                           .setSingleChoiceItems(Catalog.actionsText, pos,
-                                                 (d, n) -> {
-                                                     c.gestures[j] = Catalog.actions[n];
-                                                     d.dismiss();
-                                                     save();
-                                                     render();
-                                                 })
-                           .show());
+            row(g, names[i], Catalog.actionsText[pos], () -> new AlertDialog.Builder(this)
+                .setTitle("三指" + names[j])
+                .setSingleChoiceItems(Catalog.actionsText, pos, (d, n) -> {
+                    c.gestures[j] = Catalog.actions[n];
+                    d.dismiss();
+                    applySettings();
+                }).show());
         }
         toggle(g, "停留后拖移", c.drag, () -> c.drag = !c.drag);
         note("三指停留 270 毫秒再移动可拖拽。手机动作全局生效，Mac 动作仅在 RustDesk 前台生效。");
@@ -198,20 +206,12 @@ public class Main extends Activity {
         toggle(g, "服务异常时自动恢复", c.recover, () -> c.recover = !c.recover);
         toggle(g, "连接 HB416 后自动启用", c.auto, () -> c.auto = !c.auto);
         note("断开蓝牙时自动释放设备并待机。手动停止后，直到下次启动前都不会自动运行。");
-        LinearLayout more = group("常规");
-        row(more, "恢复默认设置", "重置",
-            ()
-                -> new AlertDialog.Builder(this)
-                       .setTitle("恢复全部设置？")
-                       .setMessage("将恢复默认手感、快捷键和应用清单。")
-                       .setNegativeButton("取消", null)
-                       .setPositiveButton("恢复",
-                                          (d, w) -> {
-                                              c = new Config(this, true);
-                                              save();
-                                              render();
-                                          })
-                       .show());
+        row(group("常规"), "恢复默认设置", "重置", () -> new AlertDialog.Builder(this)
+            .setTitle("恢复全部设置？").setMessage("将恢复默认手感、快捷键和应用清单。")
+            .setNegativeButton("取消", null).setPositiveButton("恢复", (d, w) -> {
+                c = new Config(this, true);
+                applySettings();
+            }).show());
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             note("HB416   /   " + version + "     ·     ARM64   /   SU");
@@ -224,44 +224,34 @@ public class Main extends Activity {
             return;
         status.setTextColor(Engine.granted && Engine.instance != null ? 0xff65edd6 : 0xffd9e5ff);
         status.setText("●  " + Engine.state);
-        String shortcuts = !c.enabled         ? "已关闭"
-                           : c.apps.isEmpty() ? "未选应用"
-                           : Engine.filter    ? "接管中"
-                                              : "已开启";
-        String last = "";
+        String shortcuts = !c.enabled ? "已关闭" : c.apps.isEmpty() ? "未选应用"
+                           : Engine.filter ? "接管中" : "已开启";
+        String device = Engine.instance == null ? "未检测" : Engine.connected ? "已连接" : "等待蓝牙连接";
+        String su = Engine.granted ? "已授权" : Engine.error.isEmpty() ? "待验证" : "未确认";
+        String description = "Root   " + su + "      HB416   " + device +
+            "\n鼠标   " + (Engine.active ? "已启用" : "未启用") + "      快捷键   " + shortcuts;
         if (!Engine.lastTarget.isEmpty()) {
             String name = Engine.lastTarget.equals(Config.RUST) ? "RustDesk" : Engine.lastTarget;
-            String time = new java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-                              .format(new Date(Engine.lastActive));
-            last = "\n最近接管   " + name + "  ·  " + time;
+            description += "\n最近接管   " + name + "  ·  " + android.text.format.DateFormat.format("HH:mm:ss", Engine.lastActive);
         }
-        String device = Engine.instance == null ? "未检测"
-                        : Engine.connected      ? "已连接"
-                                                : "等待蓝牙连接";
-        details.setText(
-            "Root   " +
-            (Engine.granted           ? "已授权"
-             : Engine.error.isEmpty() ? "待验证"
-                                      : "未确认") +
-            "      HB416   " + device + "\n鼠标   " + (Engine.active ? "已启用" : "未启用") +
-            "      快捷键   " + shortcuts + last +
-            (Engine.active && !Engine.mapping.isEmpty() ? "\nB1   " + Engine.mapping : "") +
-            (Engine.error.isEmpty() ? "" : "\n" + Engine.error));
+        if (Engine.active && !Engine.mapping.isEmpty())
+            description += "\nB1   " + Engine.mapping;
+        details.setText(description + (Engine.error.isEmpty() ? "" : "\n" + Engine.error));
         attach.setVisibility(Engine.connected && !Engine.active ? View.VISIBLE : View.GONE);
+    }
+    void optionSwitch(LinearLayout parent, int i) {
+        toggle(parent, Options.label[i], c.values[i] == 1, () -> c.values[i] ^= 1);
     }
     void touch() {
         LinearLayout g = null;
         for (int i = 0; i < Options.id.length; i++) {
-            if (Options.id[i].equals("cmd"))
+            if (i == Options.cmd)
                 continue;
-            if (i == 0 || i == 2 || i == 6 || i == 8)
-                g = group(i == 0   ? "光标"
-                          : i == 2 ? "滚动与缩放"
-                          : i == 6 ? "点击与拖拽"
-                                   : "防误触");
+            if (!Options.group[i].isEmpty())
+                g = group(Options.group[i]);
             final int j = i;
             if (Options.unit[i].equals("switch")) {
-                toggle(g, Options.label[i], c.values[i] == 1, () -> c.values[j] ^= 1);
+                optionSwitch(g, i);
                 continue;
             }
             LinearLayout line = box(0);
@@ -309,38 +299,24 @@ public class Main extends Activity {
                     render();
                 }), new LinearLayout.LayoutParams(0, -2, 1));
         }
-        switch (page) {
-        case 0:
-            services();
-            break;
-        case 1:
-            touch();
-            break;
-        case 2:
-            shortcuts();
-            break;
-        case 3:
-            gestures();
-            break;
-        }
+        Runnable[] pages = {this::services, this::touch, this::shortcuts, this::gestures};
+        pages[page].run();
     }
     public void onCreate(Bundle b) {
         super.onCreate(b);
         c = new Config(this);
         getWindow().setStatusBarColor(BG);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-        root = box(1);
+        LinearLayout root = box(1);
         root.setBackgroundColor(BG);
         setContentView(root);
-        LinearLayout brand = box(0);
-        brand.setGravity(Gravity.CENTER_VERTICAL);
-        brand.setPadding(dp(20), dp(14), dp(20), dp(14));
-        ImageView icon = new ImageView(this);
-        icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
-        brand.addView(icon, dp(46), dp(46));
         TextView title = text("  HB416", 26, INK, true);
-        brand.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(brand);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        title.setPadding(dp(20), dp(14), dp(20), dp(14));
+        Drawable logo = getApplicationInfo().loadIcon(getPackageManager());
+        logo.setBounds(0, 0, dp(46), dp(46));
+        title.setCompoundDrawables(logo, null, null, null);
+        root.addView(title);
         tabs = box(0);
         tabs.setBackground(rounded(0xffe2e9f1, 17));
         tabs.setPadding(dp(4), dp(4), dp(4), dp(4));

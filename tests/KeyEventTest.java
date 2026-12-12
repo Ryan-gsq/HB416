@@ -1,5 +1,6 @@
 package local.hb416.settings;
-import android.view.KeyEvent;
+import android.view.*;
+import java.util.*;
 
 // Run with app_process. Construct the production KeyEvents without injecting them.
 public class KeyEventTest {
@@ -7,9 +8,59 @@ public class KeyEventTest {
         if (!ok)
             throw new AssertionError("Unexpected modifier sequence");
     }
+    // Replace both injection methods with a recorder. No event escapes the test process.
+    private final List<Integer> edges = new ArrayList<>();
+    public boolean injectInputEvent(InputEvent input, int mode) {
+        KeyEvent e = (KeyEvent)input;
+        if (e.getKeyCode() == KeyEvent.KEYCODE_TAB)
+            check(e.isAltPressed());
+        edges.add(e.getAction() == KeyEvent.ACTION_DOWN ? e.getKeyCode() : -e.getKeyCode());
+        return true;
+    }
+    public boolean injectInputEvent(InputEvent input, int mode, int uid) {
+        KeyEvent e = (KeyEvent)input;
+        check(uid >= 10000 && mode == 1);
+        edges.add(e.getAction() == KeyEvent.ACTION_DOWN ? e.getScanCode() : -e.getScanCode());
+        return true;
+    }
+    void gestures(Router r) throws Exception {
+        r.manager = this;
+        r.injectLocal = getClass().getMethod("injectInputEvent", InputEvent.class, int.class);
+        r.inject = getClass().getMethod("injectInputEvent", InputEvent.class, int.class, int.class);
+        int prev = Arrays.asList(Catalog.actions).indexOf("prev");
+        int mission = Arrays.asList(Catalog.actions).indexOf("mission");
+        r.send(0, 0xfe00 | prev, 0); // stale
+        r.send(1, 0xfe00 | mission, 0); // not RustDesk
+        check(edges.isEmpty());
+        r.send(1, 0xfe00 | prev, 0);
+        check(edges.equals(Arrays.asList(57, 59, 61, -61, -59, -57)));
+        edges.clear();
+        r.focus("Focus entering 123 " + Router.PKG + "/.MainActivity");
+        if (r.resolve(Router.PKG) < 10000)
+            return; // client is optional
+        r.send(2, 29, 1);
+        r.send(2, 0xfe00 | mission, 0);
+        r.send(2, 29, 0);
+        check(edges.equals(Arrays.asList(29, 103, -103, -29)));
+        edges.clear();
+        r.send(2, 29, 1);
+        r.send(2, 57, 1);
+        r.send(2, 0, 0);
+        check(edges.equals(Arrays.asList(29, 57, -57, -29)));
+        for (int i = 0; i < Catalog.chords.length; i++) {
+            r.send(2, 0xfe00 | i, 0);
+            check(r.heldSides == 0);
+            for (long down : r.started) check(down == 0);
+        }
+    }
     public static void main(String[] args) throws Exception {
         Router r = new Router();
         r.init();
+        String pkg = Router.PKG;
+        check(pkg.equals(Router.packageOf("[Focus entering 123 " + pkg + "/.MainActivity (server),reason=x]")));
+        check(pkg.equals(Router.packageOf("displayId=0, name='123 " + pkg + "/.MainActivity'")));
+        check(Router.packageOf("[Focus entering 123 NotificationShade (server),reason=x]").isEmpty());
+        check(android.os.Build.VERSION.SDK_INT < 33 || r.inject != null);
         int[] scans = {29, 97, 42, 54, 56, 100, 125, 126};
         int[] states = {KeyEvent.META_CTRL_ON, KeyEvent.META_SHIFT_ON, KeyEvent.META_ALT_ON, 0};
         for (int i = 0; i < scans.length; i++) {
@@ -19,7 +70,13 @@ public class KeyEventTest {
             if (expected != 0)
                 check(press.getKeyCode() == r.logical[m]);
             check(press.hasModifiers(expected));
-            check(r.event(m, 1, 120) == null);
+            check(r.event(m, 1, 120) == null && r.event(m, 2, 120) == null);
+            // Every valid trigger, including keys that have no Android shortcut.
+            for (int k = 1; k < r.logical.length; k++) {
+                if (k == m) continue;
+                check(r.event(k, 1, 130).getScanCode() == k);
+                check(r.event(k, 0, 140).getAction() == KeyEvent.ACTION_UP);
+            }
             for (int v = 1; v >= 0; v--) {
                 KeyEvent space = r.event(57, v, 200 - v);
                 check(space.getScanCode() == 57 && space.hasModifiers(expected));
@@ -65,6 +122,8 @@ public class KeyEventTest {
         r.event(29, 1, 800);
         r.focus("Focus leaving");
         check(r.event(29, 0, 810) == null && r.heldSides == 0);
-        System.out.println("Android KeyEvent timing and modifier state passed");
+        check(r.event(0, 1, 900) == null && r.event(768, 1, 900) == null);
+        new KeyEventTest().gestures(r);
+        System.out.println("Android KeyEvent timing, modifiers and catalog chords passed");
     }
 }

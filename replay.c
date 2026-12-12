@@ -37,6 +37,12 @@ static void motion_test(void) {
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, remote) == 0);
     channel = remote[1];
     window_id = 32;
+    prefs = load_settings();
+    emit(HOME, 0, 0);
+    assert(!strcmp(actions[prefs.swipe[0]], "home"));
+    expect_packet(remote[0], 0xfe00 | prefs.swipe[0], 0);
+    window_changed(-1, "999 2:bad");
+    assert(window_id == 32);
     focus = 2;
     window_changed(-1, "S 1");
     assert(scroll_mode() == LOCAL_SMOOTH);
@@ -44,6 +50,11 @@ static void motion_test(void) {
     expect_packet(remote[0], 0xfffd, 4);
     focus = 1;
     assert(scroll_mode() == REMOTE_WHEEL);
+    window_changed(-1, "K 0");
+    prefs.selected = prefs.enabled = true;
+    assert(!filtering() && scroll_mode() == REMOTE_WHEEL);
+    prefs.enabled = false;
+    targeted = true;
     focus = 2;
     window_changed(-1, "S 0");
     assert(scroll_mode() == LOCAL_WHEEL);
@@ -75,6 +86,23 @@ int main(void) {
     commit();
     assert(!pinching);
     assert(!process(&dev, &pad, (struct input_event){.type = EV_SYN, .code = SYN_DROPPED}));
+    finger(0, 1500);
+    commit();
+    feed(EV_ABS, ABS_MT_TRACKING_ID, 9);
+    feed(EV_ABS, ABS_MT_POSITION_X, 4000);
+    commit();
+    assert(pad.mode == BLOCK);
+    finger(0, -1);
+    commit();
+    finger(0, 1300);
+    commit();
+    feed(EV_ABS, ABS_MT_POSITION_X, -1);
+    commit();
+    assert(pad.mode == BLOCK);
+    finger(0, -1);
+    commit();
+    assert(pad.mode == IDLE && !failed);
+    assert(!process(&dev, &pad, (struct input_event){.type = EV_ABS, .code = ABS_MT_SLOT, .value = 32}));
     assert(!failed);
     close(mouse);
     close(touch);
@@ -100,6 +128,16 @@ int main(void) {
             }
         }
     }
+    // An unrelated settings refresh must not pop a held local B1.
+    grabbed = false;
+    native_cmd = false;
+    keyboard_event((struct input_event){.type = EV_MSC, .code = MSC_SCAN, .value = 0x700b1});
+    keyboard_event((struct input_event){.type = EV_KEY, .code = KEY_UNKNOWN, .value = 1});
+    sync_keyboard(-1);
+    assert(command.extra);
+    keyboard_event((struct input_event){.type = EV_KEY, .code = KEY_UNKNOWN, .value = 0});
+    assert(!command.extra);
+    grabbed = true;
     // One continuous Ctrl hold spans two chords and a focus change.
     keyboard_event((struct input_event){.type = EV_KEY, .code = KEY_LEFTCTRL, .value = 1});
     expect_packet(remote[0], KEY_LEFTCTRL, 1);
@@ -109,9 +147,10 @@ int main(void) {
     }
     keyboard_event((struct input_event){.type = EV_KEY, .code = KEY_SPACE, .value = 1});
     expect_packet(remote[0], KEY_SPACE, 1);
-    release_keys(&keys);
-    expect_packet(remote[0], KEY_SPACE, 0);
-    expect_packet(remote[0], KEY_LEFTCTRL, 0);
+    release_keyboard(-1);
+    expect_packet(remote[0], 0, 0);
+    assert(!grabbed);
+    grabbed = true;
     for (int kind = 1; kind <= 2; kind++) {
         focus = kind;
         prefs.selected = prefs.enabled = true;
@@ -131,7 +170,7 @@ int main(void) {
     assert(!filtering());
     close(clonefd);
     close(channel);
-    assert(count_events(local[0], EV_KEY, KEY_LEFTMETA) == 2);
+    assert(count_events(local[0], EV_KEY, KEY_LEFTMETA) == 4);
     unsigned char unexpected;
     assert(read(remote[0], &unexpected, 1) == 0);
     puts("ARM64 protocol B and B1 to Command replay passed");

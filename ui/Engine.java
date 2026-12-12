@@ -3,15 +3,23 @@ import android.app.*;
 import android.content.*;
 import android.os.*;
 import java.io.*;
-import java.util.concurrent.*;
+import java.lang.Process;
+
+// Only the main looper owns the process lifecycle and publishes UI state.
+// Each launch has one reader. A replacement waits for the old reader to finish.
 public class Engine extends Service {
-    static volatile Engine instance;
-    static volatile String state = "已停止", lastTarget = "", error = "";
-    static volatile boolean granted, connected, active, filter;
-    static String mapping = "";
+    static Engine instance;
+    static String state = "已停止", lastTarget = "", mapping = "", error = "";
+    static boolean granted, connected, active, filter;
     static long lastActive;
-    // The service and the visible Activity publish and consume status on the main thread.
+    static final String CHANNEL = "hb416";
     private static Runnable observer;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private Process process;
+    private boolean running, closing;
+    private int failures;
+    private long lastReady;
+
     static void observe(Runnable listener) {
         observer = listener;
         publish();
@@ -20,17 +28,6 @@ public class Engine extends Service {
         if (observer != null)
             observer.run();
     }
-    private static void disconnected() {
-        active = connected = filter = false;
-        mapping = "";
-    }
-    static final String CHANNEL = "hb416";
-    private final Handler handler = new Handler(Looper.getMainLooper());
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private volatile java.lang.Process process;
-    private volatile boolean stopping, restarting;
-    private int failures;
-    private long lastReady;
     static boolean wanted(Context c) {
         return c.getSharedPreferences("engine", 0).getBoolean("run", false);
     }
@@ -38,188 +35,166 @@ public class Engine extends Service {
         c.startForegroundService(new Intent(c, Engine.class).setAction(action));
     }
     static void refresh() {
-        Engine s = instance;
-        if (s != null)
-            s.write('r');
+        if (instance != null)
+            instance.write('r');
     }
-    void write(int value) {
-        java.lang.Process p = process;
-        if (p != null)
-            try {
-                p.getOutputStream().write(value);
-                p.getOutputStream().flush();
-            } catch (IOException ignored) {
-            }
+    private void write(int command) {
+        if (process == null)
+            return;
+        try {
+            OutputStream out = process.getOutputStream();
+            out.write(command);
+            out.flush();
+        } catch (IOException closed) {
+            process.destroy();
+        }
     }
-    @Override
-    public IBinder onBind(Intent i) {
-        return null;
-    }
+    public IBinder onBind(Intent i) { return null; }
     public void onCreate() {
         super.onCreate();
         instance = this;
-        NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(
+        getSystemService(NotificationManager.class).createNotificationChannel(
             new NotificationChannel(CHANNEL, "输入服务", NotificationManager.IMPORTANCE_LOW));
-        startForeground(
-            416, new Notification.Builder(this, CHANNEL)
-                     .setSmallIcon(getApplicationInfo().icon)
-                     .setContentTitle("HB416")
-                     .setContentText("键盘与触控板服务 · 点按管理")
-                     .setOngoing(true)
-                     .setContentIntent(PendingIntent.getActivity(
-                         this, 0, new Intent(this, Main.class), PendingIntent.FLAG_IMMUTABLE))
-                     .build());
+        startForeground(416, new Notification.Builder(this, CHANNEL)
+            .setSmallIcon(getApplicationInfo().icon)
+            .setContentTitle("HB416")
+            .setContentText("键盘与触控板服务 · 点按管理")
+            .setOngoing(true)
+            .setContentIntent(PendingIntent.getActivity(
+                this, 0, new Intent(this, Main.class), PendingIntent.FLAG_IMMUTABLE))
+            .build());
+    }
+    private void want(boolean run) {
+        getSharedPreferences("engine", 0).edit().putBoolean("run", run).apply();
     }
     public int onStartCommand(Intent intent, int flags, int id) {
         String action = intent == null ? (wanted(this) ? "start" : "stop") : intent.getAction();
-        stopping = "stop".equals(action);
-        if (!"attach".equals(action))
-            getSharedPreferences("engine", 0).edit().putBoolean("run", !stopping).commit();
         if ("attach".equals(action)) {
-            write('a');
+            if (running && !closing)
+                write('a');
+            else if (!wanted(this))
+                stopSelf(id);
             return START_STICKY;
         }
         handler.removeCallbacks(retry);
-        if (stopping || "restart".equals(action)) {
-            restarting = !stopping;
-            if (process != null) {
-                state = "正在停止";
-                publish();
-                write('q');
-            } else if (stopping)
-                stopSelf();
-            else if (!running)
+        boolean stop = "stop".equals(action);
+        want(!stop);
+        if (!running) {
+            if (stop)
+                stopSelf(id);
+            else
                 launch();
-        } else if (!running)
-            launch();
-        return stopping ? START_NOT_STICKY : START_STICKY;
+        } else if (stop || "restart".equals(action)) {
+            closing = true;
+            state = "正在停止";
+            publish();
+            write('q');
+        }
+        return stop ? START_NOT_STICKY : START_STICKY;
     }
-    boolean running;
-    final Runnable retry = () -> {
-        if (!stopping && !running)
-            launch();
-    };
-    static String quote(String text) { return "'" + text.replace("'", "'\\''") + "'"; }
-    void launch() {
+    private final Runnable retry = this::launch;
+    private static String quote(String s) { return "'" + s.replace("'", "'\\''") + "'"; }
+    private void launch() {
         running = true;
-        restarting = false;
-        granted = false;
-        error = "";
+        granted = closing = false;
+        error = lastTarget = "";
         state = "正在申请 Root";
-        lastTarget = "";
-        new Config(this);
         publish();
         String cmd = "exec " + quote(getApplicationInfo().nativeLibraryDir + "/libhb416.so") +
                      " --run " + quote(getPackageCodePath()) + " " +
-                     quote(Config.path(this).getAbsolutePath());
-        worker.execute(() -> {
-            int exit = -1;
-            try {
-                java.lang.Process child =
-                    new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
+                     quote(new Config(this).file.getAbsolutePath());
+        new Thread(() -> readBridge(cmd), "HB416 bridge").start();
+    }
+    private void readBridge(String cmd) {
+        int code = -1;
+        try {
+            Process child = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
+            handler.post(() -> {
                 process = child;
-                if (instance != this || stopping || restarting)
-                    child.getOutputStream().close();
-                try (BufferedReader r =
-                         new BufferedReader(new InputStreamReader(child.getInputStream()))) {
-                    for (String line; (line = r.readLine()) != null;) {
-                        final String msg = line;
-                        if (msg.startsWith("HB:"))
-                            handler.post(() -> {
-                                if (instance == this)
-                                    message(msg.substring(3));
-                            });
-                    }
+                if (instance != this || closing)
+                    write('q');
+            });
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(child.getInputStream()))) {
+                for (String line; (line = reader.readLine()) != null;) {
+                    if (!line.startsWith("HB:"))
+                        continue;
+                    String msg = line.substring(3);
+                    handler.post(() -> {
+                        if (instance == this && !closing)
+                            message(msg);
+                    });
                 }
-                exit = child.waitFor();
-            } catch (Exception ignored) {
             } finally {
-                process = null;
-                final int code = exit;
-                handler.post(() -> {
-                    if (instance == this)
-                        finished(code);
-                });
+                child.getOutputStream().close();
             }
+            code = child.waitFor();
+        } catch (IOException | InterruptedException e) {
+            android.util.Log.w("HB416", "Bridge exited", e);
+        }
+        int exit = code;
+        handler.post(() -> {
+            if (instance == this)
+                finished(exit);
         });
     }
-    void message(String msg) {
+    private void disconnected() {
+        active = connected = filter = false;
+        mapping = "";
+    }
+    private void message(String msg) {
         switch (msg) {
         case "ready":
             granted = true;
             lastReady = SystemClock.elapsedRealtime();
             state = "运行中";
             break;
-        case "online":
-            connected = active = true;
-            error = "";
-            break;
-        case "waiting":
-            connected = true;
-            active = false;
-            break;
-        case "offline":
-            disconnected();
-            break;
-        case "native":
-            mapping = "原生 Command";
-            break;
-        case "emulated":
-            mapping = "虚拟 Command";
-            break;
-        case "disabled":
-            mapping = "";
-            break;
-        case "input-error":
-            error = "输入设备接管失败，正在重试";
-            break;
-        case "router-error":
-            error = "快捷键服务不可用";
-            break;
+        case "online": connected = active = true; error = ""; break;
+        case "waiting": disconnected(); connected = true; break;
+        case "offline": disconnected(); break;
+        case "native": mapping = "原生 Command"; break;
+        case "emulated": mapping = "虚拟 Command"; break;
+        case "disabled": mapping = ""; break;
+        case "restore-error": mapping = "恢复失败，请重连键盘"; break;
+        case "map-error": mapping = "映射不可用"; break;
+        case "input-error": error = "输入设备接管失败，正在重试"; break;
+        case "router-error": error = "快捷键服务不可用"; break;
+        case "focus 0": filter = false; break;
         default:
-            if (msg.startsWith("focus ")) {
-                String[] p = msg.split(" ", 3);
-                filter = p[1].equals("1");
-                if (filter && p.length == 3) {
-                    lastTarget = p[2];
-                    lastActive = System.currentTimeMillis();
-                }
-            }
+            if (!msg.startsWith("focus 1 "))
+                return;
+            filter = true;
+            lastTarget = msg.substring(8);
+            lastActive = System.currentTimeMillis();
         }
         publish();
     }
-    void finished(int code) {
+    private void finished(int code) {
+        process = null;
         running = false;
         disconnected();
-        if (stopping) {
+        if (!wanted(this)) {
             stopSelf();
-            return;
-        }
-        if (restarting) {
+        } else if (closing) {
             failures = 0;
             launch();
-            return;
+        } else {
+            if (granted && SystemClock.elapsedRealtime() - lastReady > 30000)
+                failures = 0;
+            if (granted && new Config(this).recover && ++failures <= 3) {
+                state = "正在恢复";
+                publish();
+                handler.postDelayed(retry, 1000L * failures);
+                return;
+            }
+            error = (granted ? "服务已退出" : "未能启动，请检查 Magisk 授权") + " (" + code + ")";
+            want(false);
+            stopSelf();
         }
-        if (granted && SystemClock.elapsedRealtime() - lastReady > 30000)
-            failures = 0;
-        if (granted && new Config(this).recover &&failures++ < 3) {
-            state = "正在恢复";
-            publish();
-            handler.postDelayed(retry, 1000L * failures);
-            return;
-        }
-        error =
-            granted ? "服务已退出 (" + code + ")" : "未能启动，请检查 Magisk 授权 (" + code + ")";
-        getSharedPreferences("engine", 0).edit().putBoolean("run", false).apply();
-        stopSelf();
     }
     public void onDestroy() {
         instance = null;
-        handler.removeCallbacksAndMessages(null);
-        stopping = true;
+        handler.removeCallbacks(retry);
         write('q');
-        worker.shutdown();
         state = "已停止";
         disconnected();
         publish();

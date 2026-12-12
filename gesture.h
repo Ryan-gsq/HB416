@@ -20,14 +20,13 @@ typedef enum { IDLE, POINT, PAIR, SCROLL, ZOOM, TRIPLE, DRAG, BLOCK } Mode;
 typedef struct {
     Mode mode;
     ScrollMode scrollMode;
-    double wheelTime;
-    int samples;
-    int fingers;
-    double start, last, tap, muted, span, travel;
+    int samples, fingers;
+    double start, last, tap, muted, span, travel, wheelTime;
     Point origin, prev, residual, wheel, speed;
-    bool down, physical, second, no_drag;
+    bool down, physical, second, no_drag, lifting;
 } Pad;
-static double norm(Point a) { return hypot(a.x, a.y); }
+// Coordinates are bounded by the physical pad dimensions.
+static double norm(Point a) { return sqrt(a.x * a.x + a.y * a.y); }
 static Point diff(Point a, Point b) { return (Point){a.x - b.x, a.y - b.y}; }
 static void left(Pad *s, bool down) {
     if (s->down != down)
@@ -38,8 +37,8 @@ static void end_motion(Pad *s) {
     if (s->mode == ZOOM)
         pinch(0, (Point){0});
     left(s, false);
-    s->mode = BLOCK;
-    s->second = false;
+    s->mode = s->fingers || s->physical ? BLOCK : IDLE;
+    s->second = s->lifting = false;
     s->tap = 0;
     s->speed = (Point){0};
 }
@@ -84,7 +83,7 @@ static void scroll_by(Pad *s, Point delta, double now) {
     }
 }
 static void coast(Pad *s, double now) {
-    if (s->mode != IDLE || !norm(s->speed))
+    if (s->mode != IDLE || (!s->speed.x && !s->speed.y))
         return;
     double dt = now - s->last;
     if (dt <= 0)
@@ -122,17 +121,18 @@ static void frame(Pad *s, Frame f, double now) {
     int n = f.n;
     bool pressed = f.click && !s->physical;
     s->physical = f.click;
-    if (n > 3 || now < s->muted) {
-        end_motion(s);
+    if (n > 3 || now < s->muted || (s->fingers && now < s->last)) {
         s->fingers = n;
+        end_motion(s);
         return;
     }
     if (!n) {
         if (s->mode == IDLE) {
-            if (s->down != f.click)
-                left(s, f.click);
-            if (f.click)
+            left(s, f.click);
+            if (f.click) {
+                s->speed = (Point){0};
                 s->tap = 0;
+            }
             return;
         }
         if (s->mode == ZOOM)
@@ -144,41 +144,38 @@ static void frame(Pad *s, Frame f, double now) {
             s->tap = now;
         } else
             s->tap = 0;
-        if (opt.tap && s->mode == PAIR && now - s->start < 245 && s->travel < 2) {
+        if (opt.tap && s->mode == PAIR && now - s->start < 245 && s->travel < 2 &&
+            (!s->lifting || now - s->last <= 80)) {
             emit(RIGHT, 1, 0);
             emit(RIGHT, 0, 0);
         }
         left(s, f.click && s->mode != BLOCK);
         s->mode = IDLE;
+        s->lifting = false;
         s->fingers = 0;
         s->last = now;
         return;
     }
-    if (s->mode == ZOOM && n != 2) {
-        end_motion(s);
-        return;
-    }
     if (s->mode == BLOCK && s->fingers)
         return;
+    // A staggered lift may finish a tap or fling, but must never become a new
+    // zoom/scroll using a replacement finger and the previous pair's origin.
+    if (n < s->fingers || s->lifting || (s->mode == ZOOM && n != 2)) {
+        if (n == 1 && (s->mode == PAIR || s->mode == SCROLL) && now - s->last <= 80)
+            s->lifting = true;
+        else
+            end_motion(s);
+        return;
+    }
     Point c = {0};
     for (int i = 0; i < n; i++) {
         c.x += f.p[i].x / n;
         c.y += f.p[i].y / n;
     }
-    double span = n == 2 ? norm(diff(f.p[0], f.p[1])) : 0;
-    if (n < s->fingers) {
-        // A staggered lift must not turn into a click or a cursor jump.
-        if (n == 1 && (s->mode == PAIR || s->mode == SCROLL)) {
-            if (now - s->last > 80)
-                end_motion(s);
-            return;
-        }
-        end_motion(s);
-        return;
-    }
+    double span = n == 2 && s->mode != SCROLL ? norm(diff(f.p[0], f.p[1])) : 0;
     if (n > s->fingers) {
-        left(s, false);
         s->second = opt.doubleDrag && n == 1 && s->tap > 0 && now - s->tap < 275;
+        left(s, n == 1 && (s->second || f.click));
         s->tap = 0;
         s->speed = s->wheel = s->residual = (Point){0};
         s->start = s->last = now;
@@ -188,13 +185,11 @@ static void frame(Pad *s, Frame f, double now) {
         s->samples = 0;
         s->span = span;
         s->mode = n == 1 ? POINT : n == 2 ? PAIR : TRIPLE;
-        if (s->second)
-            left(s, true);
     }
     Point d = diff(c, s->prev), total = diff(c, s->origin);
     double dt = fmax(5, now - s->last);
     s->travel = fmax(s->travel, norm(total));
-    if (n == 1 && (pressed || f.click))
+    if (n == 1 && f.click)
         left(s, true);
     if (n == 1 && !f.click && s->down && !s->second) {
         end_motion(s);
@@ -218,11 +213,9 @@ static void frame(Pad *s, Frame f, double now) {
             return;
         }
     }
-    if (s->mode == POINT || s->mode == DRAG) {
-        if (s->travel > .45 || s->down) {
-            double v = norm(d) / dt, gain = opt.speed * .01 * (3 + .09 * opt.accel * v / (v + .30));
-            integral(&s->residual, MOVE, d.x * gain, d.y * gain);
-        }
+    if ((s->mode == POINT || s->mode == DRAG) && (s->travel > .45 || s->down)) {
+        double v = norm(d) / dt, gain = opt.speed * .01 * (3 + .09 * opt.accel * v / (v + .30));
+        integral(&s->residual, MOVE, d.x * gain, d.y * gain);
     }
     if (s->mode == PAIR) {
         double stretch = fabs(span - s->span);
@@ -235,8 +228,10 @@ static void frame(Pad *s, Frame f, double now) {
                 d = total;
         }
     }
-    if (s->mode == ZOOM)
-        pinch(fmax(.12, fmin(2.8, pow(span / s->span, opt.zoom * .01))), total);
+    if (s->mode == ZOOM) {
+        double ratio = span / s->span;
+        pinch(fmax(.12, fmin(2.8, opt.zoom == 100 ? ratio : pow(ratio, opt.zoom * .01))), total);
+    }
     if (s->mode == SCROLL) {
         // Slot replacement or a dropped contact can teleport the centroid.
         if (s->scrollMode != REMOTE_WHEEL && norm(d) > 12) {

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #include "options.h"
 static const char *config_path;
@@ -12,83 +13,62 @@ typedef struct {
     int swipe[4];
     bool drag, enabled, automatic, selected;
 } Settings;
+// Replace the snapshot only on startup or explicit reload. Keep exact package
+// names as consecutive NUL-terminated strings for allocation-free focus changes.
+static char *apps;
+static inline bool selected(const char *pkg) {
+    for (const char *p = apps; p && *p; p += strlen(p) + 1)
+        if (!strcmp(p, pkg))
+            return true;
+    return false;
+}
 static Settings load_settings(void) {
-    Settings s = {.swipe = {1, 2, 3, 4}, .drag = true, .automatic = true};
-    if (!config_path)
-        return s;
-    FILE *f = fopen(config_path, "r");
+    Settings s = {.swipe = DEFAULT_SWIPES, .drag = true, .automatic = true};
+    free(apps);
+    apps = NULL;
+    opt = INITIAL_OPTIONS;
+    FILE *f = config_path ? fopen(config_path, "r") : NULL;
     if (!f)
         return s;
-    char line[1024], id[4][32];
-    int active, drag, automatic = 1;
-    Options updated = INITIAL_OPTIONS;
-    if (fgets(line, sizeof line, f) && sscanf(line, "%d %d %31s %31s %31s %31s %*d %*d %d", &active,
-                                              &drag, id[0], id[1], id[2], id[3], &automatic) >= 6) {
+    char line[256], id[4][32];
+    int active, drag, automatic, used = 0;
+    if (fgets(line, sizeof line, f) && sscanf(line, "%1d %1d %31s %31s %31s %31s %*1d %*1d %1d v2%n",
+        &active, &drag, id[0], id[1], id[2], id[3], &automatic, &used) == 7 && used && line[used] == '\n') {
         s.automatic = automatic == 1;
         s.drag = drag == 1;
         s.enabled = active == 1;
         for (int i = 0; i < 4; i++)
             for (size_t a = 0; a < COUNT(actions); a++)
-                if (!strcmp(id[i], actions[a].id))
+                if (!strcmp(id[i], actions[a]))
                     s.swipe[i] = a;
+        size_t size;
+        FILE *list = open_memstream(&apps, &size);
+        while (list && fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            char *value = strchr(line, '=');
+            if (value) {
+                *value++ = 0;
+                char *end;
+                long n = strtol(value, &end, 10);
+                if (end != value && !*end)
+                    set_option(&opt, line, n);
+            } else if (*line)
+                fwrite(line, strlen(line) + 1, 1, list);
+        }
+        if (list)
+            fclose(list);
     }
-    while (fgets(line, sizeof line, f)) {
-        char name[64];
-        int value;
-        line[strcspn(line, "\r\n")] = 0;
-        if (sscanf(line, "%63[^=]=%d", name, &value) == 2)
-            set_option(&updated, name, value);
-        else if (foreground[0] && !strcmp(line, foreground))
-            s.selected = true;
-    }
-    opt = updated;
     fclose(f);
     return s;
 }
-enum Route { NONE, LOCAL, REMOTE };
 static const int modifiers[] = {KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_LEFTCTRL, KEY_RIGHTCTRL,
                                 KEY_LEFTALT,   KEY_RIGHTALT,   KEY_LEFTMETA, KEY_RIGHTMETA};
-typedef struct {
-    enum Route dest[KEY_CNT];
-} Keyboard;
-static void output(enum Route, int, int);
-static bool is_modifier(int code) {
+static inline bool is_modifier(int code) {
     for (size_t i = 0; i < COUNT(modifiers); i++)
         if (modifiers[i] == code)
             return true;
     return false;
 }
-static void release_keys(Keyboard *k) {
-    // Finish ordinary keys with their original modifier state before releasing modifiers.
-    for (int code = 0; code < KEY_CNT; code++)
-        if (k->dest[code] && !is_modifier(code))
-            output(k->dest[code], code, 0);
-    for (size_t i = 0; i < COUNT(modifiers); i++) {
-        int m = modifiers[i];
-        if (k->dest[m])
-            output(k->dest[m], m, 0);
-    }
-    memset(k, 0, sizeof *k);
-}
-// One destination for the entire press, including repeats and release.
-// LOCAL is only used to emulate B1 on a device that cannot remap it natively.
-static void route(Keyboard *k, enum Route to, int code, int value) {
-    if (code < 0 || code >= KEY_CNT)
-        return;
-    if (value == 1) {
-        if (k->dest[code])
-            return;
-        k->dest[code] = to;
-    } else {
-        to = k->dest[code];
-        if (!to || (value == 2 && is_modifier(code)))
-            return;
-        if (!value)
-            k->dest[code] = NONE;
-    }
-    output(to, code, value);
-}
-
 // EV_KEY codes are Linux values. Only the matching HID scan, never Linux key 177,
 // identifies the B1 key on this keyboard.
 typedef struct {

@@ -97,7 +97,55 @@ static void scroll_and_pan_test(void) {
     reset();
     opt = INITIAL_OPTIONS;
 }
+static void interruptions(void) {
+    reset();
+    feed(2, 30, 20, 15, 10);
+    F(1, 35, 20, 30);
+    feed(2, 95, 20, 35, 50);
+    UP(60);
+    assert(!count[RIGHT] && !count[PINCH] && !count[WHEEL]);
+    frame(&s, (Frame){.click = true}, 100);
+    frame(&s, (Frame){.n = 1, .click = true}, 105);
+    UP(120);
+    assert(!held && count[LEFT] == 2);
+    reset();
+    F(1, 5, 10, 100);
+    UP(150);
+    end_motion(&s); // a window switch must disarm double-tap dragging
+    F(1, 5, 10, 160);
+    assert(!held);
+    UP(170);
+    reset();
+    feed(2, 30, 20, 15, 200);
+    feed(2, 30, 20, 25, 220);
+    F(3, 30, 20, 230);
+    UP(240);
+    assert(count[LIFT] == 1 && !count[RIGHT] && !count[LEFT]);
+    reset();
+    F(1, 0, 0, 100);
+    F(1, 10, 10, 80);
+    UP(150);
+    assert(!count[MOVE] && !count[LEFT]);
+}
+// Deterministic stress test, including palms, staggered fingers, stops and typing.
+static void stress(void) {
+    reset();
+    unsigned seed = 416;
+    for (int i = 1; i <= 100000; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        double t = i * 10.;
+        if (!(seed & 63)) typing(&s, t);
+        if (!(seed & 127)) end_motion(&s);
+        feed(seed % 5, (seed >> 8) % 100, (seed >> 16) % 60, (seed >> 24) % 35, t);
+        assert(held == s.down && isfinite(dx) && isfinite(dy));
+        assert((s.mode == ZOOM) == (zoom > 0));
+    }
+    end_motion(&s);
+    assert(!held && !zoom);
+}
 int main(void) {
+    interruptions();
+    stress();
     scroll_and_pan_test();
     reset();
     F(1, 0, 0, 10);

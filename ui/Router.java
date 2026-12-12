@@ -8,19 +8,19 @@ import java.util.*;
 // Runs as the bridge's child, never inside the settings Activity.
 public final class Router {
     static final String PKG = Config.RUST;
-    final int[] logical = new int[768];
-    final long[] started = new long[logical.length];
-    final int[] pressedKey = new int[logical.length];
+    static final int SCANS = 768;
+    final int[] logical = new int[SCANS], textKey = new int[SCANS];
+    final int[] pressedKey = new int[SCANS], repeats = new int[SCANS];
+    final long[] started = new long[SCANS];
     int heldSides;
-    final int[] repeats = new int[logical.length];
-    final int[] textKey = new int[logical.length];
     private Object packages;
     private Method packageUid;
     private int uid = -1;
     private Pointer pointer;
     private int generation;
+    private boolean rustDesk;
     Object manager;
-    Method inject, scrollInject;
+    Method inject, injectLocal;
 
     static BufferedReader lines(java.lang.Process p) {
         return new BufferedReader(new InputStreamReader(p.getInputStream()));
@@ -34,7 +34,12 @@ public final class Router {
             Class.forName(Build.VERSION.SDK_INT >= 34 ? "android.hardware.input.InputManagerGlobal"
                                                       : "android.hardware.input.InputManager");
         manager = im.getMethod("getInstance").invoke(null);
-        inject = im.getMethod("injectInputEvent", InputEvent.class, int.class, int.class);
+        injectLocal = im.getMethod("injectInputEvent", InputEvent.class, int.class);
+        try {
+            inject = im.getMethod("injectInputEvent", InputEvent.class, int.class, int.class);
+        } catch (NoSuchMethodException unsupported) {
+            System.out.println("K 0");
+        }
         packages =
             Class.forName("android.app.AppGlobals").getMethod("getPackageManager").invoke(null);
         packageUid =
@@ -44,13 +49,14 @@ public final class Router {
         KeyCharacterMap map = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
         try (BufferedReader r =
                  new BufferedReader(new FileReader("/system/usr/keylayout/Generic.kl"))) {
+            java.util.regex.Matcher row = java.util.regex.Pattern
+                .compile("^\\s*key\\s+([0-9]{1,3})\\s+(\\w+)").matcher("");
             for (String l; (l = r.readLine()) != null;) {
-                String[] cols = l.trim().split("\\s+");
-                if (cols.length < 3 || !"key".equals(cols[0]) || !cols[1].matches("[0-9]+"))
+                if (!row.reset(l).find())
                     continue;
-                int scan = Integer.parseInt(cols[1]);
+                int scan = Integer.parseInt(row.group(1));
                 if (scan < logical.length) {
-                    logical[scan] = KeyEvent.keyCodeFromString("KEYCODE_" + cols[2]);
+                    logical[scan] = KeyEvent.keyCodeFromString("KEYCODE_" + row.group(2));
                     textKey[scan] = map.get(logical[scan], 0);
                 }
             }
@@ -59,11 +65,8 @@ public final class Router {
             throw new IOException("Invalid keyboard layout");
     }
     static String packageOf(String window) {
-        String pkg = "";
         int slash = window.indexOf('/');
-        if (slash > 0)
-            pkg = window.substring(window.lastIndexOf(' ', slash) + 1, slash);
-        return pkg;
+        return slash > 0 ? window.substring(window.lastIndexOf(' ', slash) + 1, slash) : "";
     }
     int resolve(String pkg) throws Exception {
         if (pkg.isEmpty())
@@ -77,21 +80,19 @@ public final class Router {
         uid = resolve(pkg);
         Arrays.fill(started, 0);
         heldSides = 0;
-        int kind = uid < 10000 ? 0 : PKG.equals(pkg) ? 1 : 2;
+        rustDesk = PKG.equals(pkg);
+        int kind = uid < 10000 ? 0 : rustDesk ? 1 : 2;
         if (pointer != null)
             pointer.geometry();
-        System.out.println(pointer != null && uid >= 0 ? "S 1" : "S 0");
-        System.out.print(generation + " " + kind + ":" + pkg + "\n");
-        System.out.flush();
+        String scroll = pointer != null && uid >= 0 ? "S 1" : "S 0";
+        System.out.println(scroll + "\n" + generation + " " + kind + ":" + pkg);
     }
-    volatile java.lang.Process monitor;
     void watch() {
         try {
             String start =
                 new java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(new Date());
             java.lang.Process log = run("/system/bin/logcat", "-b", "events", "-v", "raw", "-T",
                                         start, "-s", "input_focus:I");
-            monitor = log;
             Runtime.getRuntime().addShutdownHook(new Thread(log::destroy));
             String current = "";
             boolean windows = false;
@@ -123,24 +124,15 @@ public final class Router {
     // on each edge, including a release while the opposite side is still pressed.
     static int side(int key) {
         switch (key) {
-        case KeyEvent.KEYCODE_CTRL_LEFT:
-            return KeyEvent.META_CTRL_LEFT_ON;
-        case KeyEvent.KEYCODE_CTRL_RIGHT:
-            return KeyEvent.META_CTRL_RIGHT_ON;
-        case KeyEvent.KEYCODE_SHIFT_LEFT:
-            return KeyEvent.META_SHIFT_LEFT_ON;
-        case KeyEvent.KEYCODE_SHIFT_RIGHT:
-            return KeyEvent.META_SHIFT_RIGHT_ON;
-        case KeyEvent.KEYCODE_ALT_LEFT:
-            return KeyEvent.META_ALT_LEFT_ON;
-        case KeyEvent.KEYCODE_ALT_RIGHT:
-            return KeyEvent.META_ALT_RIGHT_ON;
-        case KeyEvent.KEYCODE_META_LEFT:
-            return KeyEvent.META_META_LEFT_ON;
-        case KeyEvent.KEYCODE_META_RIGHT:
-            return KeyEvent.META_META_RIGHT_ON;
-        default:
-            return 0;
+        case KeyEvent.KEYCODE_CTRL_LEFT: return KeyEvent.META_CTRL_LEFT_ON;
+        case KeyEvent.KEYCODE_CTRL_RIGHT: return KeyEvent.META_CTRL_RIGHT_ON;
+        case KeyEvent.KEYCODE_SHIFT_LEFT: return KeyEvent.META_SHIFT_LEFT_ON;
+        case KeyEvent.KEYCODE_SHIFT_RIGHT: return KeyEvent.META_SHIFT_RIGHT_ON;
+        case KeyEvent.KEYCODE_ALT_LEFT: return KeyEvent.META_ALT_LEFT_ON;
+        case KeyEvent.KEYCODE_ALT_RIGHT: return KeyEvent.META_ALT_RIGHT_ON;
+        case KeyEvent.KEYCODE_META_LEFT: return KeyEvent.META_META_LEFT_ON;
+        case KeyEvent.KEYCODE_META_RIGHT: return KeyEvent.META_META_RIGHT_ON;
+        default: return 0;
         }
     }
     // Keep the physical scan for the client. Give Android logical text only for plain
@@ -156,6 +148,8 @@ public final class Router {
         return typing ? logical[scan] : KeyEvent.KEYCODE_UNKNOWN;
     }
     KeyEvent event(int scan, int value, long now) {
+        if (scan <= 0 || scan >= logical.length || value < 0 || value > 2)
+            return null;
         int bit = side(logical[scan]);
         if (value == 1) {
             if (started[scan] != 0)
@@ -165,7 +159,7 @@ public final class Router {
             pressedKey[scan] = androidKey(scan, bit);
             repeats[scan] = 0;
         } else {
-            if (started[scan] == 0)
+            if (started[scan] == 0 || (value == 2 && bit != 0))
                 return null;
             if (value == 0)
                 heldSides &= ~bit;
@@ -181,19 +175,64 @@ public final class Router {
             started[scan] = 0;
         return e;
     }
+    // Dispatch the catalog chord in this existing process, without shell commands
+    // on the physical input loop. Always release in reverse order.
+    void chord(int id) throws Exception {
+        if (id >= Catalog.chords.length || (Catalog.remote[id] && !rustDesk))
+            return;
+        boolean remote = Catalog.remote[id];
+        int[] keys = Catalog.chords[id];
+        int held = 0, meta = 0;
+        long start = SystemClock.uptimeMillis();
+        try {
+            for (int i = 0; i < keys.length; i++) {
+                int key = keys[i];
+                if (remote && started[key] != 0)
+                    continue;
+                meta |= side(key);
+                if (!chordKey(remote, start, key, true, meta))
+                    break;
+                held |= 1 << i;
+            }
+        } finally {
+            for (int i = keys.length - 1; i >= 0; i--)
+                if ((held & (1 << i)) != 0) {
+                    meta &= ~side(keys[i]);
+                    chordKey(remote, start, keys[i], false, meta);
+                }
+        }
+    }
+    boolean chordKey(boolean remote, long start, int key, boolean down, int meta) throws Exception {
+        if (remote) {
+            targeted(key, down ? 1 : 0);
+            return true;
+        }
+        KeyEvent e = new KeyEvent(start, SystemClock.uptimeMillis(), down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, key, 0,
+            KeyEvent.normalizeMetaState(meta), KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0,
+            InputDevice.SOURCE_KEYBOARD);
+        return (Boolean)injectLocal.invoke(manager, e, 0);
+    }
     // Never redirect a queued key or a cleanup release into a different window.
     synchronized void send(int window, int scan, int value) throws Exception {
-        if (uid < 0 || generation != window)
+        if (generation != window)
             return;
+        if (scan == 0) {
+            release();
+            return;
+        }
+        if ((scan >> 8) == 0xfe) {
+            chord(scan & 255);
+            return;
+        }
         if ((scan >> 8) == 0xff) {
-            if (pointer == null)
+            if (pointer == null || uid < 0)
                 return;
             MotionEvent e =
                 pointer.scroll((byte)scan / 64f, (byte)value / 64f, SystemClock.uptimeMillis());
             try {
                 // Like REL_WHEEL, scrolling is hit-tested under the pointer. A UID-bound
                 // injection rejects the system gesture observers on hovered windows.
-                if (!(Boolean)scrollInject.invoke(manager, e, 1))
+                if (!(Boolean)injectLocal.invoke(manager, e, 1))
                     System.out.println("S 0");
             } catch (ReflectiveOperationException reject) {
                 System.out.println("S 0");
@@ -202,7 +241,21 @@ public final class Router {
             }
             return;
         }
-        if (scan >= logical.length || uid < 10000)
+        targeted(scan, value);
+    }
+    // Release ordinary keys first so their key-ups retain the modifiers.
+    synchronized void release() {
+        for (int pass = 0; pass < 2; pass++)
+            for (int i = 1; i < started.length; i++)
+                if (started[i] != 0 && (side(logical[i]) == 0) == (pass == 0))
+                    try {
+                        targeted(i, 0);
+                    } catch (Exception ignored) {
+                        // A window that already lost focus cannot accept targeted input.
+                    }
+    }
+    void targeted(int scan, int value) throws Exception {
+        if (uid < 10000 || inject == null)
             return;
         KeyEvent e = event(scan, value, SystemClock.uptimeMillis());
         if (e != null && !(Boolean)inject.invoke(manager, e, 1, uid))
@@ -212,37 +265,24 @@ public final class Router {
         Router r = new Router();
         r.init();
         if (args.length > 0) {
-            if (!PKG.equals(packageOf("[Focus entering 123 " + PKG +
-                                      "/.MainActivity (server),reason=x]")) ||
-                !PKG.equals(packageOf("displayId=0, name='123 " + PKG + "/.MainActivity'")) ||
-                !packageOf("[Focus entering 123 NotificationShade (server),reason=x]").isEmpty())
-                throw new AssertionError();
-            System.err.println("Focus parsing, targeted input API and key layout ready");
+            System.err.println("Key layout ready, targeted input=" + (r.inject != null));
             return;
         }
         try {
-            r.scrollInject =
-                r.manager.getClass().getMethod("injectInputEvent", InputEvent.class, int.class);
             r.pointer = Pointer.open(r.manager);
         } catch (Exception | LinkageError unavailable) {
             System.err.println("Fractional scroll unavailable: " + unavailable);
         }
-        Thread watcher = new Thread(r::watch);
-        watcher.setDaemon(true);
-        watcher.start();
+        new Thread(r::watch, "HB416 focus").start();
         DataInputStream in = new DataInputStream(System.in);
         try {
             for (int window; (window = in.read()) >= 0;)
                 r.send(window, in.readUnsignedShort(), in.readUnsignedByte());
+        } catch (Exception failure) {
+            System.err.println("Bridge input failed: " + failure);
         } finally {
-            if (r.monitor != null)
-                r.monitor.destroy();
-            for (int i = 0; i < r.started.length; i++)
-                if (r.started[i] != 0)
-                    try {
-                        r.send(r.generation, i, 0);
-                    } catch (Exception ignored) {
-                    }
+            r.release();
+            System.exit(0);
         }
     }
 }

@@ -7,7 +7,8 @@ import android.view.*;
 final class Pointer extends InputEventReceiver {
     final Object monitor;
     final Display display;
-    private volatile float x, y;
+    private final MotionEvent.PointerProperties[] props = {new MotionEvent.PointerProperties()};
+    private final MotionEvent.PointerCoords[] coords = {new MotionEvent.PointerCoords()};
     int orientation = -1;
     static Pointer open(Object manager) throws Exception {
         Class<?> global = Class.forName("android.hardware.display.DisplayManagerGlobal");
@@ -24,6 +25,8 @@ final class Pointer extends InputEventReceiver {
     }
     Pointer(InputChannel channel, Looper loop, Object monitor, Display display) {
         super(channel, loop);
+        props[0].id = 0;
+        props[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
         this.monitor = monitor;
         this.display = display;
         geometry();
@@ -35,8 +38,8 @@ final class Pointer extends InputEventReceiver {
         android.graphics.Point size = new android.graphics.Point();
         display.getRealSize(size);
         orientation = rotation;
-        x = size.x / 2f;
-        y = size.y / 2f;
+        coords[0].x = size.x / 2f;
+        coords[0].y = size.y / 2f;
         System.out.println("D " + rotation + " " + size.x + " " + size.y);
     }
     @Override
@@ -53,25 +56,19 @@ final class Pointer extends InputEventReceiver {
             InputDevice d = m.getDevice();
             if (d == null || !"HB416 Mouse".equals(d.getName()))
                 return;
-            geometry();
-            x = m.getRawX();
-            y = m.getRawY();
+            synchronized (this) {
+                geometry();
+                coords[0].x = m.getRawX();
+                coords[0].y = m.getRawY();
+            }
         } finally {
             finishInputEvent(event, false);
         }
     }
-    MotionEvent scroll(float horizontal, float vertical, long now) {
-        MotionEvent.PointerProperties prop = new MotionEvent.PointerProperties();
-        prop.id = 0;
-        prop.toolType = MotionEvent.TOOL_TYPE_MOUSE;
-        MotionEvent.PointerCoords coords = new MotionEvent.PointerCoords();
-        coords.x = x;
-        coords.y = y;
-        coords.setAxisValue(MotionEvent.AXIS_HSCROLL, horizontal);
-        coords.setAxisValue(MotionEvent.AXIS_VSCROLL, vertical);
-        return MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1,
-                                  new MotionEvent.PointerProperties[] {prop},
-                                  new MotionEvent.PointerCoords[] {coords}, 0, 0, 1, 1, 0, 0,
-                                  InputDevice.SOURCE_MOUSE, 0);
+    synchronized MotionEvent scroll(float horizontal, float vertical, long now) {
+        coords[0].setAxisValue(MotionEvent.AXIS_HSCROLL, horizontal);
+        coords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, vertical);
+        return MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1, props, coords,
+                                  0, 0, 1, 1, 0, 0, InputDevice.SOURCE_MOUSE, 0);
     }
 }

@@ -1,50 +1,34 @@
 #include "keys.h"
 #include <assert.h>
+#include <unistd.h>
 #include <linux/input-event-codes.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
-static enum Route down[KEY_CNT];
-static int emitted;
-
-static void output(enum Route to, int code, int value) {
-    assert(to != NONE);
-    if (value == 1)
-        assert(!down[code]);
-    else
-        assert(down[code] == to);
-    down[code] = value ? to : NONE;
-    emitted++;
+static void config_test(void) {
+    char path[] = "hb416-test.XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    FILE *f = fdopen(fd, "w");
+    assert(f);
+    fputs("1 1 home recent prev next 1 1 0 v2\nscroll=9999\nzoom=-1\ncmd=0\n"
+          "a.b\na.bcd\ncom.example.app\n", f);
+    assert(!fclose(f));
+    config_path = path;
+    Settings cfg = load_settings();
+    assert(!unlink(path));
+    assert(cfg.enabled && cfg.drag && !cfg.automatic);
+    assert(opt.scroll == 250 && opt.zoom == 20 && !opt.cmd);
+    assert(selected("a.b") && selected("com.example.app") && !selected("a.bc") && !selected("b"));
+    config_path = NULL;
+    assert(!load_settings().enabled && !selected("a.b") && opt.cmd);
 }
-// Assert after every edge. Counting totals alone misses a press delayed until key-up.
-static void key(Keyboard *k, enum Route expected, int code, int value) {
-    int before = emitted;
-    route(k, expected, code, value);
-    assert(emitted == before + 1);
-    assert(down[code] == (value ? expected : NONE));
-}
-static void modifiers_test(void) {
-    Keyboard k = {0};
-    for (size_t i = 0; i < COUNT(modifiers); i++) {
-        int m = modifiers[i];
-        key(&k, REMOTE, m, 1);
-        int before = emitted;
-        route(&k, REMOTE, m, 2);
-        route(&k, REMOTE, m, 1);
-        assert(emitted == before);
-        key(&k, REMOTE, m, 0);
-        key(&k, REMOTE, m, 1);
-        key(&k, REMOTE, KEY_SPACE, 1);
-        assert(down[m] == REMOTE);
-        key(&k, REMOTE, KEY_SPACE, 0);
-        assert(down[m] == REMOTE);
-        key(&k, REMOTE, m, 0);
+int main(int argc, char **argv) {
+    if (argc > 1) {
+        assert(!chdir(argv[1]));
+        config_test();
     }
-}
-int main(void) {
-    Keyboard k = {0};
     (void)load_settings();
-    modifiers_test();
     CommandKey c = {0};
     assert(translate(&c, 177, 1) == 177);
     c.scan = 0x700b1;
@@ -60,35 +44,6 @@ int main(void) {
     c.scan = 0x700b1;
     assert(translate(&c, KEY_UNKNOWN, 1) == KEY_UNKNOWN);
     opt = INITIAL_OPTIONS;
-    // Any trigger, even a key with no known Android shortcut, stays on the same channel.
-    for (size_t i = 0; i < COUNT(modifiers); i++) {
-        int m = modifiers[i];
-        key(&k, REMOTE, m, 1);
-        for (int trigger = 1; trigger < KEY_CNT; trigger++) {
-            if (trigger == m)
-                continue;
-            key(&k, REMOTE, trigger, 1);
-            key(&k, REMOTE, trigger, 0);
-            assert(down[m] == REMOTE);
-        }
-        key(&k, REMOTE, m, 0);
-    }
-    key(&k, REMOTE, KEY_LEFTCTRL, 1);
-    key(&k, REMOTE, KEY_C, 1);
-    key(&k, REMOTE, KEY_C, 0);
-    key(&k, REMOTE, KEY_SPACE, 1);
-    key(&k, REMOTE, KEY_LEFTCTRL, 0);
-    key(&k, REMOTE, KEY_SPACE, 0);
-    key(&k, REMOTE, KEY_RIGHTSHIFT, 1);
-    key(&k, REMOTE, KEY_LEFTCTRL, 1);
-    key(&k, REMOTE, KEY_A, 1);
-    release_keys(&k);
-    key(&k, REMOTE, KEY_A, 1);
-    key(&k, REMOTE, KEY_A, 2);
-    key(&k, REMOTE, KEY_A, 0);
-    key(&k, LOCAL, KEY_A, 1);
-    key(&k, LOCAL, KEY_A, 0);
-    for (int i = 0; i < KEY_CNT; i++)
-        assert(!down[i]);
-    puts("Shortcut routing tests passed");
+    assert(is_modifier(KEY_LEFTCTRL) && !is_modifier(KEY_SPACE));
+    puts("B1 and settings tests passed");
 }

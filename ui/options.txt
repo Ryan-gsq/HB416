@@ -1,11 +1,11 @@
-speed|光标灵敏度|100|20|250|%
-accel|光标加速度|100|0|250|%
-natural|自然滚动|1|0|1|switch
-scroll|滚动速度|100|20|250|%
-inertia|惯性强度|100|0|250|%
-zoom|缩放灵敏度|100|20|250|%
-tap|轻触点击|1|0|1|switch
-doubleDrag|双击拖拽|1|0|1|switch
-reject|打字防误触|1|0|1|switch
-delay|防误触时间|280|50|800| ms
-cmd|将 0x00B1 映射为 ⌘ Command|1|0|1|switch
+speed|光标灵敏度|100|20|250|%|光标
+accel|光标加速度|100|0|250|%|
+natural|自然滚动|1|0|1|switch|滚动与缩放
+scroll|滚动速度|100|20|250|%|
+inertia|惯性强度|100|0|250|%|
+zoom|缩放灵敏度|100|20|250|%|
+tap|轻触点击|1|0|1|switch|点击与拖拽
+doubleDrag|双击拖拽|1|0|1|switch|
+reject|打字防误触|1|0|1|switch|防误触
+delay|防误触时间|280|50|800| ms|
+cmd|将 0x00B1 映射为 ⌘ Command|1|0|1|switch|按键映射
