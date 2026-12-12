@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+<defs>
+ <linearGradient id="edge" x1="0" y1="0" x2=".9" y2="1"><stop stop-color="#acfff4"/><stop offset=".52" stop-color="#48e6cd"/><stop offset="1" stop-color="#18baad"/></linearGradient>
+ <linearGradient id="tip" x1="0" y1="0" x2=".8" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#b0bffb"/></linearGradient>
+</defs>
+<path fill="url(#edge)" d="M36 29h13l-5 18h16l5-18h13L63 79H50l6-20H40l-6 20H21z"/>
+<path fill="url(#tip)" stroke="#101728" stroke-width="4" stroke-linejoin="round" d="M61 55L87 67 76 70 71 82Z"/>
+</svg>
