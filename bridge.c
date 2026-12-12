@@ -219,19 +219,7 @@ static bool process(Device *d, Pad *s, struct input_event e) {
 static bool typed(struct input_event e) {
     if (e.type != EV_KEY || !e.value || e.code >= BTN_MISC)
         return false;
-    switch (e.code) {
-    case KEY_LEFTCTRL:
-    case KEY_RIGHTCTRL:
-    case KEY_LEFTSHIFT:
-    case KEY_RIGHTSHIFT:
-    case KEY_LEFTALT:
-    case KEY_RIGHTALT:
-    case KEY_LEFTMETA:
-    case KEY_RIGHTMETA:
-        return false;
-    default:
-        return true;
-    }
+    return !is_modifier(e.code);
 }
 static bool manual;
 static bool control(void) {
@@ -257,8 +245,8 @@ static void run(Device *d, int kb) {
         perror("create uinput");
         goto done;
     }
-    sync_mapping(kb);
     start_router(kb);
+    sync_mapping(kb);
     usleep(500000);
     // Discard the events already delivered to Android while uinput initialized.
     struct input_event old[64];
@@ -274,7 +262,7 @@ static void run(Device *d, int kb) {
     puts("HB:online");
     fprintf(stderr, "HB416 active\n");
     struct pollfd p[] = {{kb, POLLIN, 0}, {d->fd, POLLIN, 0}, {channel, POLLIN, 0}, {0, POLLIN, 0}};
-    char line[256];
+    char line[sizeof foreground + 16];
     size_t used = 0;
     while (!stop && !failed) {
         int ready = poll(p, 4, norm(s.speed) && s.mode == IDLE ? 12 : 1000);
@@ -301,10 +289,8 @@ static void run(Device *d, int kb) {
             for (ssize_t j = 0; j < n; j++) {
                 if (buf[j] == '\n') {
                     line[used] = 0;
-                    if (used) {
-                        memcpy(foreground, line + 1, used);
-                        change_focus(kb, line[0] == '1' ? 1 : foreground[0] ? 2 : 0);
-                    }
+                    if (used)
+                        window_changed(kb, line);
                     used = 0;
                 } else if (used < sizeof line - 1)
                     line[used++] = buf[j];

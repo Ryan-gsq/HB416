@@ -1,20 +1,3 @@
-# id|label|modifier mask (shift=1 ctrl=2 alt=4 cmd=8)|linux code
-enter|Cmd + Enter · 主屏幕|8|28
-esc|Esc · 返回|0|1
-tab|Alt + Tab · 最近使用|4|15
-rtab|Alt + Shift + Tab · 反向切换|5|15
-close|Alt + F4 · 关闭应用|4|62
-help|Cmd + / · 快捷键清单|8|53
-notice|Cmd + N · 通知|8|49
-camera|Cmd + Shift + V · 相机访问|9|47
-mic|Cmd + Shift + A · 麦克风访问|9|30
-cspace|Ctrl + 空格 · 切换输入法|2|57
-sspace|Shift + 空格 · 切换语言|1|57
-aspace|Alt + 空格 · 切换语言|4|57
-mspace|Cmd + 空格 · 搜索|8|57
-mtab|Cmd + Tab · 切换应用|8|15
-mrtab|Cmd + Shift + Tab · 反向切换|9|15
-meta|其他 Cmd 组合键|8|0
 # actions: id|name|android key combination or @remote scan codes
 off|不执行|-
 home|手机 · 主屏幕|3

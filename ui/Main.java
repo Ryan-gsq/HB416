@@ -68,32 +68,13 @@ public class Main extends Activity {
         });
         parent.addView(s);
     }
-    void multi(String title, Set<String> set, String[] ids, String[] labels) {
-        boolean[] selected = new boolean[ids.length];
-        for (int i = 0; i < ids.length; i++)
-            selected[i] = set.contains(ids[i]);
-        new AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMultiChoiceItems(labels, selected, (d, i, b) -> selected[i] = b)
-            .setNegativeButton("取消", null)
-            .setPositiveButton("保存",
-                               (d, w) -> {
-                                   set.clear();
-                                   for (int i = 0; i < ids.length; i++)
-                                       if (selected[i])
-                                           set.add(ids[i]);
-                                   save();
-                                   render();
-                               })
-            .show();
-    }
     void chooseApps() {
         PackageManager pm = getPackageManager();
         Map<String, String> list = new TreeMap<>();
         for (ResolveInfo r : pm.queryIntentActivities(
                  new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)) {
             String id = r.activityInfo.packageName;
-            if (!id.equals(getPackageName()))
+            if (!id.equals(getPackageName()) && r.activityInfo.applicationInfo.uid >= 10000)
                 list.put(id, r.loadLabel(pm).toString());
         }
         for (String id : c.apps)
@@ -103,7 +84,23 @@ public class Main extends Activity {
         String[] labels = new String[ids.size()];
         for (int i = 0; i < labels.length; i++)
             labels[i] = list.get(ids.get(i));
-        multi("选择生效应用", c.apps, ids.toArray(new String[0]), labels);
+        boolean[] selected = new boolean[ids.size()];
+        for (int i = 0; i < selected.length; i++)
+            selected[i] = c.apps.contains(ids.get(i));
+        new AlertDialog.Builder(this)
+            .setTitle("选择生效应用")
+            .setMultiChoiceItems(labels, selected, (d, i, b) -> selected[i] = b)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存",
+                               (d, w) -> {
+                                   c.apps.clear();
+                                   for (int i = 0; i < selected.length; i++)
+                                       if (selected[i])
+                                           c.apps.add(ids.get(i));
+                                   save();
+                                   render();
+                               })
+            .show();
     }
     void save() {
         if (c.save())
@@ -113,15 +110,13 @@ public class Main extends Activity {
     }
     void shortcuts() {
         LinearLayout k = group("系统快捷键");
-        toggle(k, "跳过三星系统快捷键", c.enabled, () -> c.enabled = !c.enabled);
+        toggle(k, "跳过系统快捷键", c.enabled, () -> c.enabled = !c.enabled);
         row(k, "生效应用",
             c.apps.size() == 1 && c.apps.contains(Config.RUST) ? "RustDesk"
                                                                : c.apps.size() + " 个应用",
             this::chooseApps);
-        row(k, "跳过清单", c.keys.size() + " / " + Catalog.keys.length + " 项",
-            () -> multi("跳过系统快捷键", c.keys, Catalog.keys, Catalog.keysText));
-        note("HB416 连接后，仅在勾选的应用中生效。RustDesk 尝试转发给远端 "
-             + "Mac，其他选中应用会屏蔽这些组合键。");
+        note("仅在选中的应用处于前台时，按物理键位转发 HB416 输入。适合 RustDesk " +
+             "等远控应用。普通应用可能无法识别部分快捷键。");
         int cmd = Arrays.asList(Options.id).indexOf("cmd");
         toggle(group("按键映射"), Options.label[cmd], c.values[cmd] == 1, () -> c.values[cmd] ^= 1);
         note("使用 HB416 的 HID 0x07 / 0xB1 键作为左 "
@@ -226,11 +221,17 @@ public class Main extends Activity {
             return;
         status.setTextColor(Engine.granted && Engine.instance != null ? 0xff65edd6 : 0xffd9e5ff);
         status.setText("●  " + Engine.state);
-        String target = Engine.front;
-        if (target.equals(Config.RUST))
-            target = "RustDesk";
-        else if (target.equals(getPackageName()))
-            target = "HB416 设置";
+        String shortcuts = !c.enabled         ? "已关闭"
+                           : c.apps.isEmpty() ? "未选应用"
+                           : Engine.filter    ? "接管中"
+                                              : "已开启";
+        String last = "";
+        if (!Engine.lastTarget.isEmpty()) {
+            String name = Engine.lastTarget.equals(Config.RUST) ? "RustDesk" : Engine.lastTarget;
+            String time = new java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+                              .format(new Date(Engine.lastActive));
+            last = "\n最近接管   " + name + "  ·  " + time;
+        }
         String device = Engine.instance == null ? "未检测"
                         : Engine.connected      ? "已连接"
                                                 : "等待蓝牙连接";
@@ -239,9 +240,8 @@ public class Main extends Activity {
             (Engine.granted           ? "已授权"
              : Engine.error.isEmpty() ? "待验证"
                                       : "未确认") +
-            "      HB416   " + device + "\n前台   " + target + "\n鼠标   " +
-            (Engine.active ? "已启用" : "未启用") + "      快捷键   " +
-            (Engine.filter ? "过滤中" : "未过滤") +
+            "      HB416   " + device + "\n鼠标   " + (Engine.active ? "已启用" : "未启用") +
+            "      快捷键   " + shortcuts + last +
             (Engine.active && !Engine.mapping.isEmpty() ? "\nB1   " + Engine.mapping : "") +
             (Engine.error.isEmpty() ? "" : "\n" + Engine.error));
         attach.setVisibility(Engine.connected && !Engine.active ? View.VISIBLE : View.GONE);

@@ -6,9 +6,10 @@ import java.io.*;
 import java.util.concurrent.*;
 public class Engine extends Service {
     static volatile Engine instance;
-    static volatile String state = "已停止", front = "—", error = "";
+    static volatile String state = "已停止", lastTarget = "", error = "";
     static volatile boolean granted, connected, active, filter;
     static String mapping = "";
+    static long lastActive;
     // The service and the visible Activity publish and consume status on the main thread.
     private static Runnable observer;
     static void observe(Runnable listener) {
@@ -21,7 +22,6 @@ public class Engine extends Service {
     }
     private static void disconnected() {
         active = connected = filter = false;
-        front = "—";
         mapping = "";
     }
     static final String CHANNEL = "hb416";
@@ -107,6 +107,7 @@ public class Engine extends Service {
         granted = false;
         error = "";
         state = "正在申请 Root";
+        lastTarget = "";
         new Config(this);
         publish();
         String cmd = "exec " + quote(getApplicationInfo().nativeLibraryDir + "/libhb416.so") +
@@ -180,7 +181,10 @@ public class Engine extends Service {
             if (msg.startsWith("focus ")) {
                 String[] p = msg.split(" ", 3);
                 filter = p[1].equals("1");
-                front = p.length < 3 ? "—" : p[2];
+                if (filter && p.length == 3) {
+                    lastTarget = p[2];
+                    lastActive = System.currentTimeMillis();
+                }
             }
         }
         publish();

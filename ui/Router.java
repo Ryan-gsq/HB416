@@ -7,15 +7,20 @@ import java.util.*;
 
 // Runs as the bridge's child, never inside the settings Activity.
 public final class Router {
-    static final String PKG = "com.carriez.flutter_hbb";
+    static final String PKG = Config.RUST;
     final int[] logical = new int[768];
     final long[] started = new long[logical.length];
     final int[] pressedKey = new int[logical.length];
     int heldSides;
-    int uid = -1;
+    final int[] repeats = new int[logical.length];
+    final int[] textKey = new int[logical.length];
+    private Object packages;
+    private Method packageUid;
+    private int uid = -1;
+    private int generation;
     Object manager;
     Method inject;
-    volatile boolean focused;
+
     static BufferedReader lines(java.lang.Process p) {
         return new BufferedReader(new InputStreamReader(p.getInputStream()));
     }
@@ -29,13 +34,13 @@ public final class Router {
                                                       : "android.hardware.input.InputManager");
         manager = im.getMethod("getInstance").invoke(null);
         inject = im.getMethod("injectInputEvent", InputEvent.class, int.class, int.class);
-        try (BufferedReader r = lines(
-                 run("/system/bin/cmd", "package", "list", "packages", "-U", "--user", "0", PKG))) {
-            for (String l; (l = r.readLine()) != null;)
-                if (l.startsWith("package:" + PKG + " uid:"))
-                    uid = Integer.parseInt(l.split("uid:")[1].trim());
-        }
-
+        packages =
+            Class.forName("android.app.AppGlobals").getMethod("getPackageManager").invoke(null);
+        packageUid =
+            Class.forName("android.content.pm.IPackageManager")
+                .getMethod("getPackageUid", String.class,
+                           Build.VERSION.SDK_INT >= 33 ? long.class : int.class, int.class);
+        KeyCharacterMap map = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
         try (BufferedReader r =
                  new BufferedReader(new FileReader("/system/usr/keylayout/Generic.kl"))) {
             for (String l; (l = r.readLine()) != null;) {
@@ -43,8 +48,10 @@ public final class Router {
                 if (cols.length < 3 || !"key".equals(cols[0]) || !cols[1].matches("[0-9]+"))
                     continue;
                 int scan = Integer.parseInt(cols[1]);
-                if (scan < logical.length)
+                if (scan < logical.length) {
                     logical[scan] = KeyEvent.keyCodeFromString("KEYCODE_" + cols[2]);
+                    textKey[scan] = map.get(logical[scan], 0);
+                }
             }
         }
         if (logical[30] != KeyEvent.KEYCODE_A)
@@ -57,10 +64,20 @@ public final class Router {
             pkg = window.substring(window.lastIndexOf(' ', slash) + 1, slash);
         return pkg;
     }
-    void focus(String window) {
+    int resolve(String pkg) throws Exception {
+        if (pkg.isEmpty())
+            return -1;
+        int id = (Integer)packageUid.invoke(packages, pkg, 0, 0);
+        return id >= 10000 ? id : -1;
+    }
+    synchronized void focus(String window) throws Exception {
         String pkg = packageOf(window);
-        focused = uid >= 10000 && PKG.equals(pkg);
-        System.out.print((focused ? "1" : "0") + pkg + "\n");
+        generation = (generation + 1) & 255;
+        uid = resolve(pkg);
+        Arrays.fill(started, 0);
+        heldSides = 0;
+        int kind = uid < 0 ? 0 : PKG.equals(pkg) ? 1 : 2;
+        System.out.print(generation + " " + kind + ":" + pkg + "\n");
         System.out.flush();
     }
     volatile java.lang.Process monitor;
@@ -122,49 +139,50 @@ public final class Router {
             return 0;
         }
     }
-    // Flutter reads physical keys from scanCode and resynchronizes modifiers from metaState.
-    // Shield the shortcut trigger from the Android framework, never clear Ctrl/Shift/Alt.
-    KeyEvent event(int scan, int wire, long now) {
-        boolean pass = (wire & 0x80) != 0;
-        boolean down = (wire & 0x7f) != 0;
-        int logicalKey = logical[scan], bit = side(logicalKey);
-        if (down) {
+    // Keep the physical scan for the client. Give Android logical text only for plain
+    // typing and Shift + printable characters. An unknown key has no local shortcut.
+    int androidKey(int scan, int bit) {
+        if ((bit & (KeyEvent.META_META_LEFT_ON | KeyEvent.META_META_RIGHT_ON)) != 0)
+            return KeyEvent.KEYCODE_UNKNOWN;
+        if (bit != 0)
+            return logical[scan];
+        int shift = KeyEvent.META_SHIFT_LEFT_ON | KeyEvent.META_SHIFT_RIGHT_ON;
+        boolean typing = (heldSides & ~shift) == 0 && textKey[scan] != 0 &&
+                         (heldSides == 0 || !Character.isWhitespace(textKey[scan]));
+        return typing ? logical[scan] : KeyEvent.KEYCODE_UNKNOWN;
+    }
+    KeyEvent event(int scan, int value, long now) {
+        int bit = side(logical[scan]);
+        if (value == 1) {
             if (started[scan] != 0)
                 return null;
             started[scan] = now;
             heldSides |= bit;
-            int key = logicalKey;
-            if (key == KeyEvent.KEYCODE_META_LEFT)
-                key = KeyEvent.KEYCODE_F7;
-            else if (key == KeyEvent.KEYCODE_META_RIGHT)
-                key = KeyEvent.KEYCODE_F8;
-            else if (!pass && bit == 0 &&
-                     (key == KeyEvent.KEYCODE_ESCAPE ||
-                      (heldSides & ~(KeyEvent.META_META_LEFT_ON | KeyEvent.META_META_RIGHT_ON)) !=
-                          0))
-                key = KeyEvent.KEYCODE_F12;
-            pressedKey[scan] = key;
+            pressedKey[scan] = androidKey(scan, bit);
+            repeats[scan] = 0;
         } else {
             if (started[scan] == 0)
                 return null;
-            heldSides &= ~bit;
+            if (value == 0)
+                heldSides &= ~bit;
+            else
+                repeats[scan]++;
         }
-        // The system handles Command globally. Only expose it to unprotected chords.
-        int sides = pass ? heldSides
-                         : heldSides & ~(KeyEvent.META_META_LEFT_ON | KeyEvent.META_META_RIGHT_ON);
-        KeyEvent e =
-            new KeyEvent(started[scan], now, down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP,
-                         pressedKey[scan], 0, KeyEvent.normalizeMetaState(sides),
-                         KeyCharacterMap.VIRTUAL_KEYBOARD, scan, 0, InputDevice.SOURCE_KEYBOARD);
-        if (!down)
+        int sides = heldSides & ~(KeyEvent.META_META_LEFT_ON | KeyEvent.META_META_RIGHT_ON);
+        KeyEvent e = new KeyEvent(
+            started[scan], now, value == 0 ? KeyEvent.ACTION_UP : KeyEvent.ACTION_DOWN,
+            pressedKey[scan], value == 2 ? repeats[scan] : 0, KeyEvent.normalizeMetaState(sides),
+            KeyCharacterMap.VIRTUAL_KEYBOARD, scan, 0, InputDevice.SOURCE_KEYBOARD);
+        if (value == 0)
             started[scan] = 0;
         return e;
     }
-    void send(int scan, int wire) throws Exception {
-        if (scan >= logical.length || (!focused && (wire & 0x7f) != 0))
+    // Never redirect a queued key or a cleanup release into a different window.
+    synchronized void send(int window, int scan, int value) throws Exception {
+        if (scan >= logical.length || uid < 0 || generation != window)
             return;
-        KeyEvent e = event(scan, wire, SystemClock.uptimeMillis());
-        if (e != null && !(Boolean)inject.invoke(manager, e, 1, uid) && focused)
+        KeyEvent e = event(scan, value, SystemClock.uptimeMillis());
+        if (e != null && !(Boolean)inject.invoke(manager, e, 1, uid))
             throw new IOException("Target rejected key");
     }
     public static void main(String[] args) throws Exception {
@@ -184,15 +202,15 @@ public final class Router {
         watcher.start();
         DataInputStream in = new DataInputStream(System.in);
         try {
-            for (int hi; (hi = in.read()) >= 0;)
-                r.send(hi * 256 + in.readUnsignedByte(), in.readUnsignedByte());
+            for (int window; (window = in.read()) >= 0;)
+                r.send(window, in.readUnsignedShort(), in.readUnsignedByte());
         } finally {
             if (r.monitor != null)
                 r.monitor.destroy();
             for (int i = 0; i < r.started.length; i++)
                 if (r.started[i] != 0)
                     try {
-                        r.send(i, 0);
+                        r.send(r.generation, i, 0);
                     } catch (Exception ignored) {
                     }
         }

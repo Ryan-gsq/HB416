@@ -4,6 +4,8 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 static int channel = -1, clonefd = -1;
+// Echo the focused window generation. The Java receiver discards stale packets.
+static unsigned char window_id;
 static int focus;
 static Keyboard keys;
 static Settings prefs;
@@ -13,13 +15,10 @@ static void output(enum Route to, int code, int value) {
     if (to == LOCAL) {
         send_ev(clonefd, EV_KEY, code, value);
         sync_ev(clonefd);
-    } else if (to == REMOTE || to == PASSTHROUGH) {
-        // Bit 7 requests an unmodified Android logical key. Low bits are evdev value.
-        if (to == PASSTHROUGH)
-            value |= 0x80;
-        unsigned char msg[] = {(unsigned char)(code >> 8), (unsigned char)code,
+    } else if (to == REMOTE) {
+        unsigned char msg[] = {window_id, (unsigned char)(code >> 8), (unsigned char)code,
                                (unsigned char)value};
-        if (send(channel, msg, 3, MSG_NOSIGNAL | MSG_DONTWAIT) != 3)
+        if (send(channel, msg, sizeof msg, MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof msg)
             failed = true;
     }
 }
@@ -62,6 +61,7 @@ err:
     close(fd);
     return -1;
 }
+static bool native_cmd;
 static void start_router(int kb) {
     if (kb < 0 || !apk)
         return;
@@ -85,12 +85,10 @@ static void start_router(int kb) {
         return;
     }
     channel = pair[0];
-    clonefd = keyboard_clone(kb);
 }
 static bool grabbed, pending;
 static CommandKey command;
 // Change only this connection's keyboard table. Do not write the firmware.
-static bool native_cmd;
 static bool map_b1(int fd, bool enable) {
     if (fd < 0)
         return false;
@@ -120,10 +118,12 @@ static void sync_mapping(int kb) {
         return;
     bool ok = map_b1(kb, opt.cmd);
     native_cmd = ok && opt.cmd;
+    if (!native_cmd && opt.cmd && clonefd < 0 && channel >= 0)
+        clonefd = keyboard_clone(kb);
     puts(native_cmd ? "HB:native" : opt.cmd ? "HB:emulated" : "HB:disabled");
 }
 
-static bool filtering(void) { return prefs.selected && prefs.enabled && prefs.mask && focus; }
+static bool filtering(void) { return prefs.selected && prefs.enabled && focus; }
 static void status_focus(void) {
     printf("HB:focus %d %s\n", grabbed && filtering(), foreground[0] ? foreground : "—");
 }
@@ -140,7 +140,7 @@ static void change_focus(int kb, int next) {
     focus = next;
     prefs = load_settings();
     status_focus();
-    if (!filtering() || clonefd < 0 || kb < 0)
+    if (!filtering() || channel < 0 || kb < 0)
         return;
     unsigned char bits[(KEY_CNT + 7) / 8] = {0};
     if (ioctl(kb, EVIOCGKEY(sizeof bits), bits) < 0)
@@ -156,7 +156,17 @@ static void change_focus(int kb, int next) {
     }
     grabbed = true;
     status_focus();
-    fprintf(stderr, "HB416 shortcut filter: %s\n", focus == 1 ? "RustDesk" : "selected app");
+}
+static void window_changed(int kb, const char *line) {
+    unsigned generation;
+    int kind, offset = 0;
+    if (sscanf(line, "%u %d:%n", &generation, &kind, &offset) != 2 || !offset || generation > 255 ||
+        kind < 0 || kind > 2 || strlen(line + offset) >= sizeof foreground)
+        return;
+    // Flush old key-ups under the old generation before accepting any new events.
+    strcpy(foreground, line + offset);
+    change_focus(kb, kind);
+    window_id = generation;
 }
 static void stop_router(int kb) {
     if (native_cmd)
@@ -186,7 +196,7 @@ static void keyboard_event(struct input_event e) {
         command.scan = 0;
     if (e.type != EV_KEY)
         return;
-    if (clonefd < 0 || (!grabbed && native_cmd))
+    if (!grabbed && (clonefd < 0 || native_cmd))
         return;
     bool extra = command.scan == 0x700b1;
 
@@ -197,12 +207,5 @@ static void keyboard_event(struct input_event e) {
         return;
     }
     int code = translate(&command, e.code, e.value);
-    if (code < 0 || code >= KEY_CNT)
-        return;
-    if (grabbed) {
-        route(&keys, prefs.mask, focus == 1, code, e.value);
-    } else if (e.value != 2) {
-        output(LOCAL, code, e.value);
-        keys.dest[code] = e.value ? LOCAL : NONE;
-    }
+    route(&keys, grabbed ? REMOTE : LOCAL, code, e.value);
 }

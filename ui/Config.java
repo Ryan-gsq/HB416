@@ -5,7 +5,7 @@ import java.io.*;
 import java.util.*;
 final class Config {
     static final String RUST = "com.carriez.flutter_hbb";
-    final Set<String> apps = new TreeSet<>(), keys = new TreeSet<>();
+    final Set<String> apps = new TreeSet<>();
     final String[] gestures = {"home", "recent", "prev", "next"};
     final int[] values = Options.defaults.clone();
     boolean drag = true, enabled = true, boot = true, recover = true, auto = true;
@@ -15,7 +15,6 @@ final class Config {
     Config(Context c, boolean reset) {
         file = path(c);
         apps.add(RUST);
-        keys.addAll(Arrays.asList(Catalog.keys));
         if (reset)
             return;
         File legacy = null;
@@ -28,6 +27,7 @@ final class Config {
                 return;
             }
         }
+        boolean migrate = false;
         try (BufferedReader r = new BufferedReader(new InputStreamReader(
                  new AtomicFile(legacy == null ? file : legacy).openRead()))) {
             String[] h = r.readLine().split(" ");
@@ -39,9 +39,11 @@ final class Config {
                 recover = h[7].equals("1");
                 auto = h[8].equals("1");
             }
-            keys.clear();
-            keys.addAll(Arrays.asList(r.readLine().split(" ")));
-            keys.retainAll(Arrays.asList(Catalog.keys));
+            // v1.0.x stored a shortcut selection on line two. Keep an empty
+            // selection disabled during migration. The new format has no such row.
+            migrate = h.length < 10;
+            if (migrate && r.readLine().trim().isEmpty())
+                enabled = false;
             apps.clear();
             for (String l; (l = r.readLine()) != null;) {
                 if (l.contains("=")) {
@@ -57,7 +59,7 @@ final class Config {
             enabled = false;
             return;
         }
-        if (legacy != null && save())
+        if ((migrate || legacy != null) && save() && legacy != null)
             legacy.delete();
     }
     static int bit(boolean b) { return b ? 1 : 0; }
@@ -68,8 +70,7 @@ final class Config {
             out = dest.startWrite();
             StringBuilder b = new StringBuilder(bit(enabled) + " " + bit(drag) + " " +
                                                 String.join(" ", gestures) + " " + bit(boot) + " " +
-                                                bit(recover) + " " + bit(auto) + "\n" +
-                                                String.join(" ", keys) + "\n");
+                                                bit(recover) + " " + bit(auto) + " v2\n");
             for (int i = 0; i < values.length; i++)
                 b.append(Options.id[i] + "=" + values[i] + "\n");
             for (String a : apps)

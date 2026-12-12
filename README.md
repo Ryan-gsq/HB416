@@ -12,14 +12,14 @@
 
 | 服务 | 触控板 | 快捷键 | 三指手势 |
 | :---: | :---: | :---: | :---: |
-| [![服务运行状态](docs/screenshots/service.png)](docs/screenshots/service.png) | [![触控板参数](docs/screenshots/touchpad.png)](docs/screenshots/touchpad.png) | [![应用与快捷键清单](docs/screenshots/shortcuts.png)](docs/screenshots/shortcuts.png) | [![三指手势配置](docs/screenshots/gestures.png)](docs/screenshots/gestures.png) |
+| [![服务运行状态](docs/screenshots/service.png)](docs/screenshots/service.png) | [![触控板参数](docs/screenshots/touchpad.png)](docs/screenshots/touchpad.png) | [![按应用接管快捷键](docs/screenshots/shortcuts.png)](docs/screenshots/shortcuts.png) | [![三指手势配置](docs/screenshots/gestures.png)](docs/screenshots/gestures.png) |
 
 ## 快速开始
 
 1. 按下方说明[构建 APK](#构建和测试)并安装。若曾安装过旧版 HB416 Magisk 模块，先停用模块并重启，避免重复接管输入设备。
 2. 将 HB416 通过蓝牙连接到手机。打开应用，在 **服务** 页点 **启动**，允许 HB416（`local.hb416.settings`）使用 `su`。
 3. 确认服务页显示「运行中」「HB416 已连接」「鼠标 已启用」。关闭设置界面后，前台服务继续工作。
-4. 在 **快捷键 → 生效应用** 选择 RustDesk，在 **跳过清单** 勾选需要转发的组合键。打开远程会话，尝试按住 Command 再按 Tab。
+4. 打开 **快捷键 → 跳过系统快捷键**，在 **生效应用** 选择 RustDesk 或其他支持物理键位的远控应用。打开远程会话，尝试按住 Command 再按 Tab。
 
 手动停止后服务不会自动重启。开启自动接管时，键盘断开后会释放设备并待机，重新连接后恢复。关闭自动接管时，可在服务页手动接管。
 
@@ -42,9 +42,10 @@
 
 ## 快捷键与 Command
 
-- **按应用生效**。在 RustDesk 中，命中清单的组合键会保留物理扫描码并尝试定向转发给远端。在其他选中的应用中，这些组合键会被屏蔽。未选中的应用保留系统原有快捷键。
-- **修饰键按下即发送**。RustDesk 过滤生效时，左右 Ctrl、Shift、Alt、Command 都在按下时转发，直到实际松开。按住 Ctrl 可以连续按空格，或先按 C 再按空格，不会在两个组合键之间重新触发 Ctrl。要让远端 Mac 处理 Ctrl + 空格，请在「跳过清单」勾选这一项。
-- **16 项可选规则**。包括 Alt + Tab、Cmd + Enter、Cmd + 空格、Ctrl + 空格、Shift + 空格等。单独列出的组合键优先于「其他 Cmd 组合键」。完整列表见 [catalog.txt](ui/catalog.txt)。
+- **只选应用**。选中应用的窗口获得焦点时，服务接管 HB416 的键盘节点，保留物理扫描码并定向发送给该窗口所属应用。RustDesk 与其他选中的远控客户端使用相同机制，无需维护每个组合键。切换到未勾选的应用或锁屏时自动释放。升级会保留应用选择和其他设置，旧版已清空所有快捷键的用户默认保持关闭。
+- **查看接管状态**。服务页将开关状态与本次服务最近一次成功接管的应用和时间分开显示。进入 HB416 设置会释放其他应用的键盘接管。最近接管时间代表取得键盘控制权的时刻，不记录按键内容。
+- **按下即发送**。左右 Ctrl、Shift、Alt、Command 的按下和松开分别传递。支持在按住 Ctrl 时依次按 C 和空格。切换窗口后丢弃旧窗口的排队事件。
+- **适用范围**。组合键和特殊键按物理扫描码转发，普通文字保留逻辑键值。只读取 Android 逻辑键的应用可能无法识别部分快捷键。系统保留操作、手机自身按键、独立媒体控制节点和键盘固件内部的 Fn 动作不在完整接管保证范围内。遇到兼容问题可取消勾选对应应用。
 - **B1 映射**。可将 HID 扫描码 `0x000700B1` 映射为左 Command。该选项独立于应用清单，全局生效。优先修改当前蓝牙连接的内核键位表，保留系统对长按的处理。原生映射不可用时回退到虚拟按键。正常停止或关闭映射会恢复原键位，不改键盘固件。
 
 ## 兼容性与排查
@@ -55,7 +56,7 @@
 | --- | --- |
 | 启动报错 13 | 检查 Root 管理器的超级用户清单，确认已授权 HB416。 |
 | RustDesk 无法缩放 | 关闭画布锁定，先确认直接用手机屏幕捏合可以缩放。缩放锚点在屏幕中心。 |
-| 组合键在本机生效 | 检查目标应用、跳过清单和当前窗口焦点。弹窗或通知栏可能取得焦点。 |
+| 组合键在本机生效 | 检查快捷键开关、生效应用和当前窗口焦点。弹窗或通知栏可能取得焦点。 |
 | B1 长按行为不同 | 查看服务页是「原生 Command」还是「虚拟 Command」，并检查系统默认数字助理。强制退出后如需恢复原键位，可断开并重连蓝牙。 |
 | 重启后未自动运行 | 检查开机启动开关、上次是否手动停止，以及系统后台限制。开机恢复尚未完成整机重启验证。 |
 
@@ -92,4 +93,4 @@ adb install -r HB416.apk
 | [keys.h](keys.h) · [router.h](router.h) · [Router.java](ui/Router.java) | 键位映射、窗口焦点、快捷键分流和远端转发 |
 | [Engine.java](ui/Engine.java) · [Boot.java](ui/Boot.java) | 前台服务、SU 进程管理、异常恢复、开机与升级 |
 | [Main.java](ui/Main.java) · [Config.java](ui/Config.java) | 设置界面与本地配置 |
-| [catalog.txt](ui/catalog.txt) · [options.txt](ui/options.txt) | 快捷键、手势动作与参数定义，构建时生成 C 和 Java 常量 |
+| [catalog.txt](ui/catalog.txt) · [options.txt](ui/options.txt) | 三指动作与触控板参数定义，构建时生成 C 和 Java 常量 |

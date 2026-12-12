@@ -1,18 +1,14 @@
 import json, pathlib
-rows=[line.split('|') for line in pathlib.Path('ui/catalog.txt').read_text().splitlines() if line and not line.startswith('#')]
-keys=[r for r in rows if len(r)==4]
-actions=[r for r in rows if len(r)==3]
-assert len(keys)<32 and len({r[0] for r in rows})==len(rows)
+actions=[line.split('|') for line in pathlib.Path('ui/catalog.txt').read_text().splitlines() if line and not line.startswith('#')]
+assert all(len(row)==3 for row in actions)
+assert len({row[0] for row in actions})==len(actions)
 def arr(rs,i):return json.dumps([r[i] for r in rs],ensure_ascii=False).replace('[','{').replace(']','}')
 with open('ui/Catalog.java','w') as f:
     print('// Generated from catalog.txt\npackage local.hb416.settings; class Catalog {',file=f)
-    for name,rs in [('keys',keys),('actions',actions)]:
-        print('static final String[] %s=%s, %sText=%s;'%(name,arr(rs,0),name,arr(rs,1)),file=f)
+    print('static final String[] actions=%s, actionsText=%s;'%(arr(actions,0),arr(actions,1)),file=f)
     print('}',file=f)
 with open('catalog.h','w') as f:
-    print('// Generated from ui/catalog.txt\nstatic const struct {const char *id;int mods,code;} shortcuts[]={',file=f)
-    for id,_,mods,key in keys:print('{"%s",%s,%s},'%(id,mods,key),file=f)
-    print('};\nstatic const struct {const char *id,*cmd;} actions[]={',file=f)
+    print('// Generated from ui/catalog.txt\nstatic const struct {const char *id,*cmd;} actions[]={',file=f)
     for id,_,cmd in actions:
         if cmd[0] not in '@-':cmd='/system/bin/input '+('keycombination ' if ' ' in cmd else 'keyevent ')+cmd
         print('{"%s","%s"},'%(id,cmd),file=f)

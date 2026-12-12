@@ -35,16 +35,36 @@ public class KeyEventTest {
         r.event(42, 1, 402);
         check(
             r.event(29, 0, 403).hasModifiers(KeyEvent.META_CTRL_RIGHT_ON | KeyEvent.META_SHIFT_ON));
-        KeyEvent a = r.event(30, 0x81, 404);
-        check(a.getKeyCode() == KeyEvent.KEYCODE_A && a.isCtrlPressed() && a.isShiftPressed());
+        KeyEvent a = r.event(30, 1, 404);
+        check(a.getScanCode() == 30 && a.getKeyCode() == KeyEvent.KEYCODE_UNKNOWN &&
+              a.isCtrlPressed() && a.isShiftPressed());
         r.event(42, 0, 405);
         r.event(97, 0, 406);
-        check(r.event(30, 0x80, 407).hasNoModifiers());
+        check(r.event(30, 0, 407).hasNoModifiers());
         r.event(29, 1, 500);
         KeyEvent space = r.event(57, 1, 501);
         check(space.isCtrlPressed() && space.getKeyCode() != KeyEvent.KEYCODE_SPACE);
         r.event(29, 0, 502);
         check(r.event(57, 0, 503).getKeyCode() == space.getKeyCode());
+        int[] ordinary = {30, 31, 57, 28, 15};
+        for (int scan : ordinary) {
+            check(r.event(scan, 1, 600).getKeyCode() == r.logical[scan]);
+            check(r.event(scan, 2, 610).getRepeatCount() == 1);
+            r.event(scan, 0, 620);
+        }
+        for (int m : scans) {
+            r.event(m, 1, 700);
+            for (int scan : new int[] {1, 15, 57, 59, 88, 102, 105}) {
+                KeyEvent trigger = r.event(scan, 1, 710);
+                check(trigger.getScanCode() == scan &&
+                      trigger.getKeyCode() == KeyEvent.KEYCODE_UNKNOWN);
+                r.event(scan, 0, 720);
+            }
+            r.event(m, 0, 730);
+        }
+        r.event(29, 1, 800);
+        r.focus("Focus leaving");
+        check(r.event(29, 0, 810) == null && r.heldSides == 0);
         System.out.println("Android KeyEvent timing and modifier state passed");
     }
 }

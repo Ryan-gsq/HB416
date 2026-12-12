@@ -27,9 +27,10 @@ static int count_events(int fd, int type, int code) {
     return count;
 }
 static void expect_packet(int fd, int code, int value) {
-    unsigned char packet[3];
+    unsigned char packet[4];
     assert(recv(fd, packet, sizeof packet, MSG_DONTWAIT) == sizeof packet);
-    assert(packet[0] == (code >> 8) && packet[1] == (code & 255) && packet[2] == value);
+    assert(packet[0] == window_id && packet[1] == (code >> 8) && packet[2] == (code & 255) &&
+           packet[3] == value);
 }
 int main(void) {
     int m[2], t[2];
@@ -63,7 +64,7 @@ int main(void) {
     assert(pipe(local) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, remote) == 0);
     clonefd = local[1];
     channel = remote[1];
-    prefs.mask = ~0u;
+    window_id = 121;
     for (int native = 0; native <= 1; native++) {
         native_cmd = native;
         for (int filtered = 0; filtered <= 1; filtered++) {
@@ -79,18 +80,35 @@ int main(void) {
             }
         }
     }
-    // One continuous Ctrl hold crosses an ordinary chord, a protected one and focus loss.
+    // One continuous Ctrl hold spans two chords and a focus change.
     keyboard_event((struct input_event){.type = EV_KEY, .code = KEY_LEFTCTRL, .value = 1});
     expect_packet(remote[0], KEY_LEFTCTRL, 1);
     for (int value = 1; value >= 0; value--) {
         keyboard_event((struct input_event){.type = EV_KEY, .code = KEY_C, .value = value});
-        expect_packet(remote[0], KEY_C, 0x80 | value);
+        expect_packet(remote[0], KEY_C, value);
     }
     keyboard_event((struct input_event){.type = EV_KEY, .code = KEY_SPACE, .value = 1});
     expect_packet(remote[0], KEY_SPACE, 1);
     release_keys(&keys);
     expect_packet(remote[0], KEY_SPACE, 0);
     expect_packet(remote[0], KEY_LEFTCTRL, 0);
+    for (int kind = 1; kind <= 2; kind++) {
+        focus = kind;
+        prefs.selected = prefs.enabled = true;
+        assert(filtering());
+        for (int value = 1; value >= 0; value--) {
+            keyboard_event((struct input_event){.type = EV_KEY, .code = KEY_Z, .value = value});
+            expect_packet(remote[0], KEY_Z, value);
+        }
+        prefs.selected = false;
+        assert(!filtering());
+        prefs.enabled = false;
+        prefs.selected = true;
+        assert(!filtering());
+    }
+    focus = 0;
+    prefs.enabled = true;
+    assert(!filtering());
     close(clonefd);
     close(channel);
     assert(count_events(local[0], EV_KEY, KEY_LEFTMETA) == 2);
