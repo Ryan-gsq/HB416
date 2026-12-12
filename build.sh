@@ -10,6 +10,9 @@ flags="-Wall -Wextra -Werror"
 python3 ui/catalog.py
 cc $flags -fsanitize=address,undefined test.c -o "$w/test" -lm
 "$w/test"
+linux_headers=$(zig env | sed -n 's/.*lib_dir = "\([^"]*\)".*/\1/p')
+cc $flags -fsanitize=address,undefined -isystem "$linux_headers/libc/include/any-linux-any" key_test.c -o "$w/key_test"
+"$w/key_test"
 mkdir -p "$w/lib/arm64-v8a" "$w/classes" ui/res/drawable-nodpi
 native="$w/lib/arm64-v8a/libhb416.so"
 compile(){ zig cc -D_GNU_SOURCE -target aarch64-linux-musl -O2 -UNDEBUG -static $flags "$1" -o "$2" -s -lm; }
@@ -30,11 +33,17 @@ fi
 mv "$w/HB416.apk" .
 if [ "${1:-}" = "--device-test" ]; then
     remote=$(adb shell 'mktemp -d /data/local/tmp/hb416-test.XXXXXX')
+    trap 'adb shell "rm -f $remote/test $remote/keys.jar; rmdir $remote" || true; rm -rf "$w"' EXIT
+    javac -source 11 -target 11 -Xlint:-options -classpath "$jar:$w/classes" -d "$w/classes" tests/KeyEventTest.java
+    pkg="$w/classes/local/hb416/settings"
+    "$bt/d8" --min-api 29 --lib "$jar" --output "$w/keys.jar" "$pkg/Router.class" "$pkg/KeyEventTest.class"
+    adb push "$w/keys.jar" "$remote/keys.jar"
+    adb shell "CLASSPATH='$remote/keys.jar' app_process /system/bin local.hb416.settings.KeyEventTest"
     for source in replay.c key_test.c; do
         compile "$source" "$w/replay"
         adb push "$w/replay" "$remote/test"
         adb shell "chmod 755 '$remote/test' && '$remote/test'"
     done
     adb push "$native" "$remote/test"
-    adb shell "chmod 755 '$remote/test' && '$remote/test' --inspect; result=\$?; rm -f '$remote/test'; rmdir '$remote'; exit \$result"
+    adb shell "chmod 755 '$remote/test' && '$remote/test' --inspect"
 fi

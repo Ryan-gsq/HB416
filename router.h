@@ -13,7 +13,10 @@ static void output(enum Route to, int code, int value) {
     if (to == LOCAL) {
         send_ev(clonefd, EV_KEY, code, value);
         sync_ev(clonefd);
-    } else if (to == REMOTE) {
+    } else if (to == REMOTE || to == PASSTHROUGH) {
+        // Bit 7 requests an unmodified Android logical key. Low bits are evdev value.
+        if (to == PASSTHROUGH)
+            value |= 0x80;
         unsigned char msg[] = {(unsigned char)(code >> 8), (unsigned char)code,
                                (unsigned char)value};
         if (send(channel, msg, 3, MSG_NOSIGNAL | MSG_DONTWAIT) != 3)
@@ -27,9 +30,13 @@ static void swipe(int index) {
             return;
         int combo[4], n = sscanf(cmd + 1, "%d %d %d %d", combo, combo + 1, combo + 2, combo + 3);
         for (int i = 0; i < n; i++)
-            output(REMOTE, combo[i], 1);
-        while (n > 0)
-            output(REMOTE, combo[--n], 0);
+            if (!keys.dest[combo[i]])
+                output(REMOTE, combo[i], 1);
+        while (n > 0) {
+            int code = combo[--n];
+            if (!keys.dest[code])
+                output(REMOTE, code, 0);
+        }
     } else if (*cmd != '-')
         system(cmd);
 }
@@ -193,12 +200,7 @@ static void keyboard_event(struct input_event e) {
     if (code < 0 || code >= KEY_CNT)
         return;
     if (grabbed) {
-        if (extra && opt.cmd && focus == 1 && e.value == 1) {
-            keys.held[code] = keys.used[code] = true;
-            keys.dest[code] = REMOTE;
-            output(REMOTE, code, 1);
-        } else
-            route(&keys, prefs.mask, focus == 1, code, e.value);
+        route(&keys, prefs.mask, focus == 1, code, e.value);
     } else if (e.value != 2) {
         output(LOCAL, code, e.value);
         keys.dest[code] = e.value ? LOCAL : NONE;

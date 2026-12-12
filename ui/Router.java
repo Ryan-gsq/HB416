@@ -9,7 +9,9 @@ import java.util.*;
 public final class Router {
     static final String PKG = "com.carriez.flutter_hbb";
     final int[] logical = new int[768];
-    final long[] started = new long[768];
+    final long[] started = new long[logical.length];
+    final int[] pressedKey = new int[logical.length];
+    int heldSides;
     int uid = -1;
     Object manager;
     Method inject;
@@ -22,7 +24,9 @@ public final class Router {
     }
     void init() throws Exception {
         Looper.prepareMainLooper();
-        Class<?> im = Class.forName("android.hardware.input.InputManager");
+        Class<?> im =
+            Class.forName(Build.VERSION.SDK_INT >= 34 ? "android.hardware.input.InputManagerGlobal"
+                                                      : "android.hardware.input.InputManager");
         manager = im.getMethod("getInstance").invoke(null);
         inject = im.getMethod("injectInputEvent", InputEvent.class, int.class, int.class);
         try (BufferedReader r = lines(
@@ -43,10 +47,6 @@ public final class Router {
                     logical[scan] = KeyEvent.keyCodeFromString("KEYCODE_" + cols[2]);
             }
         }
-        // Android sees non-modifier keys. Flutter's physical key comes from scanCode.
-        int[] shield = {29, 97, 42, 54, 56, 100, 125, 126, 1};
-        for (int i = 0; i < shield.length; i++)
-            logical[shield[i]] = KeyEvent.KEYCODE_F1 + i;
         if (logical[30] != KeyEvent.KEYCODE_A)
             throw new IOException("Invalid keyboard layout");
     }
@@ -98,22 +98,73 @@ public final class Router {
         }
         System.exit(1);
     }
-    void send(int scan, int value) throws Exception {
-        if (scan >= logical.length || (!focused && value != 0))
-            return;
-        long now = SystemClock.uptimeMillis();
-        if (value == 1)
+    // Accumulate sided bits only. normalizeMetaState derives the aggregate Ctrl/Shift/etc.
+    // on each edge, including a release while the opposite side is still pressed.
+    static int side(int key) {
+        switch (key) {
+        case KeyEvent.KEYCODE_CTRL_LEFT:
+            return KeyEvent.META_CTRL_LEFT_ON;
+        case KeyEvent.KEYCODE_CTRL_RIGHT:
+            return KeyEvent.META_CTRL_RIGHT_ON;
+        case KeyEvent.KEYCODE_SHIFT_LEFT:
+            return KeyEvent.META_SHIFT_LEFT_ON;
+        case KeyEvent.KEYCODE_SHIFT_RIGHT:
+            return KeyEvent.META_SHIFT_RIGHT_ON;
+        case KeyEvent.KEYCODE_ALT_LEFT:
+            return KeyEvent.META_ALT_LEFT_ON;
+        case KeyEvent.KEYCODE_ALT_RIGHT:
+            return KeyEvent.META_ALT_RIGHT_ON;
+        case KeyEvent.KEYCODE_META_LEFT:
+            return KeyEvent.META_META_LEFT_ON;
+        case KeyEvent.KEYCODE_META_RIGHT:
+            return KeyEvent.META_META_RIGHT_ON;
+        default:
+            return 0;
+        }
+    }
+    // Flutter reads physical keys from scanCode and resynchronizes modifiers from metaState.
+    // Shield the shortcut trigger from the Android framework, never clear Ctrl/Shift/Alt.
+    KeyEvent event(int scan, int wire, long now) {
+        boolean pass = (wire & 0x80) != 0;
+        boolean down = (wire & 0x7f) != 0;
+        int logicalKey = logical[scan], bit = side(logicalKey);
+        if (down) {
+            if (started[scan] != 0)
+                return null;
             started[scan] = now;
-        if (started[scan] == 0)
-            return;
-        int key = logical[scan] == 0 ? KeyEvent.KEYCODE_F12 : logical[scan];
+            heldSides |= bit;
+            int key = logicalKey;
+            if (key == KeyEvent.KEYCODE_META_LEFT)
+                key = KeyEvent.KEYCODE_F7;
+            else if (key == KeyEvent.KEYCODE_META_RIGHT)
+                key = KeyEvent.KEYCODE_F8;
+            else if (!pass && bit == 0 &&
+                     (key == KeyEvent.KEYCODE_ESCAPE ||
+                      (heldSides & ~(KeyEvent.META_META_LEFT_ON | KeyEvent.META_META_RIGHT_ON)) !=
+                          0))
+                key = KeyEvent.KEYCODE_F12;
+            pressedKey[scan] = key;
+        } else {
+            if (started[scan] == 0)
+                return null;
+            heldSides &= ~bit;
+        }
+        // The system handles Command globally. Only expose it to unprotected chords.
+        int sides = pass ? heldSides
+                         : heldSides & ~(KeyEvent.META_META_LEFT_ON | KeyEvent.META_META_RIGHT_ON);
         KeyEvent e =
-            new KeyEvent(started[scan], now, value == 0 ? KeyEvent.ACTION_UP : KeyEvent.ACTION_DOWN,
-                         key, value == 2 ? 1 : 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, scan, 0,
-                         InputDevice.SOURCE_KEYBOARD);
-        if (value == 0)
+            new KeyEvent(started[scan], now, down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP,
+                         pressedKey[scan], 0, KeyEvent.normalizeMetaState(sides),
+                         KeyCharacterMap.VIRTUAL_KEYBOARD, scan, 0, InputDevice.SOURCE_KEYBOARD);
+        if (!down)
             started[scan] = 0;
-        if (!(Boolean)inject.invoke(manager, e, 1, uid) && focused)
+        return e;
+    }
+    void send(int scan, int wire) throws Exception {
+        if (scan >= logical.length || (!focused && (wire & 0x7f) != 0))
+            return;
+        KeyEvent e = event(scan, wire, SystemClock.uptimeMillis());
+        if (e != null && !(Boolean)inject.invoke(manager, e, 1, uid) && focused)
             throw new IOException("Target rejected key");
     }
     public static void main(String[] args) throws Exception {

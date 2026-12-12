@@ -26,6 +26,11 @@ static int count_events(int fd, int type, int code) {
             count++;
     return count;
 }
+static void expect_packet(int fd, int code, int value) {
+    unsigned char packet[3];
+    assert(recv(fd, packet, sizeof packet, MSG_DONTWAIT) == sizeof packet);
+    assert(packet[0] == (code >> 8) && packet[1] == (code & 255) && packet[2] == value);
+}
 int main(void) {
     int m[2], t[2];
     assert(pipe(m) == 0 && pipe(t) == 0);
@@ -58,35 +63,39 @@ int main(void) {
     assert(pipe(local) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, remote) == 0);
     clonefd = local[1];
     channel = remote[1];
-    for (int filtered = 0; filtered < 2; filtered++) {
-        grabbed = filtered;
-        focus = filtered;
-        for (int value = 1; value >= 0; value--) {
-            keyboard_event(
-                (struct input_event){.type = EV_MSC, .code = MSC_SCAN, .value = 0x700b1});
-            keyboard_event(
-                (struct input_event){.type = EV_KEY, .code = KEY_UNKNOWN, .value = value});
+    prefs.mask = ~0u;
+    for (int native = 0; native <= 1; native++) {
+        native_cmd = native;
+        for (int filtered = 0; filtered <= 1; filtered++) {
+            grabbed = filtered;
+            focus = filtered;
+            for (int value = 1; value >= 0; value--) {
+                keyboard_event(
+                    (struct input_event){.type = EV_MSC, .code = MSC_SCAN, .value = 0x700b1});
+                keyboard_event((struct input_event){
+                    .type = EV_KEY, .code = native ? KEY_LEFTMETA : KEY_UNKNOWN, .value = value});
+                if (filtered)
+                    expect_packet(remote[0], KEY_LEFTMETA, value);
+            }
         }
     }
-    native_cmd = true;
-    for (int filtered = 0; filtered < 2; filtered++) {
-        grabbed = filtered;
-        focus = filtered;
-        for (int value = 1; value >= 0; value--) {
-            keyboard_event(
-                (struct input_event){.type = EV_MSC, .code = MSC_SCAN, .value = 0x700b1});
-            keyboard_event(
-                (struct input_event){.type = EV_KEY, .code = KEY_LEFTMETA, .value = value});
-        }
+    // One continuous Ctrl hold crosses an ordinary chord, a protected one and focus loss.
+    keyboard_event((struct input_event){.type = EV_KEY, .code = KEY_LEFTCTRL, .value = 1});
+    expect_packet(remote[0], KEY_LEFTCTRL, 1);
+    for (int value = 1; value >= 0; value--) {
+        keyboard_event((struct input_event){.type = EV_KEY, .code = KEY_C, .value = value});
+        expect_packet(remote[0], KEY_C, 0x80 | value);
     }
+    keyboard_event((struct input_event){.type = EV_KEY, .code = KEY_SPACE, .value = 1});
+    expect_packet(remote[0], KEY_SPACE, 1);
+    release_keys(&keys);
+    expect_packet(remote[0], KEY_SPACE, 0);
+    expect_packet(remote[0], KEY_LEFTCTRL, 0);
     close(clonefd);
     close(channel);
     assert(count_events(local[0], EV_KEY, KEY_LEFTMETA) == 2);
-    unsigned char packet[6] = {0};
-    assert(read(remote[0], packet, 6) == 6);
-    assert(!memcmp(packet, (unsigned char[]){0, KEY_LEFTMETA, 1, 0, KEY_LEFTMETA, 0}, 6));
-    assert(read(remote[0], packet, 6) == 6);
-    assert(!memcmp(packet, (unsigned char[]){0, KEY_LEFTMETA, 1, 0, KEY_LEFTMETA, 0}, 6));
+    unsigned char unexpected;
+    assert(read(remote[0], &unexpected, 1) == 0);
     puts("ARM64 protocol B and B1 to Command replay passed");
     return 0;
 }

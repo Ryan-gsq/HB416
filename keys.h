@@ -1,6 +1,6 @@
 #pragma once
 #include "catalog.h"
-#include <linux/input.h>
+#include <linux/input-event-codes.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -52,11 +52,12 @@ static Settings load_settings(void) {
     fclose(f);
     return s;
 }
-enum Route { NONE, LOCAL, REMOTE, DROP };
+// REMOTE shields a selected shortcut from Android. PASSTHROUGH uses the same
+// ordered RustDesk channel, keeping the normal logical key for unlisted chords.
+enum Route { NONE, LOCAL, REMOTE, PASSTHROUGH, DROP };
 static const int modifiers[] = {KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_LEFTCTRL, KEY_RIGHTCTRL,
                                 KEY_LEFTALT,   KEY_RIGHTALT,   KEY_LEFTMETA, KEY_RIGHTMETA};
 typedef struct {
-    bool held[KEY_CNT], used[KEY_CNT];
     enum Route dest[KEY_CNT];
 } Keyboard;
 static void output(enum Route, int, int);
@@ -76,48 +77,42 @@ static bool listed(unsigned mask, int mods, int key) {
     return false;
 }
 static void release_keys(Keyboard *k) {
+    // Finish ordinary keys with their original modifier state before releasing modifiers.
     for (int code = 0; code < KEY_CNT; code++)
-        if (k->dest[code])
+        if (k->dest[code] && !modbit(code))
             output(k->dest[code], code, 0);
+    for (size_t i = 0; i < COUNT(modifiers); i++) {
+        int m = modifiers[i];
+        if (k->dest[m])
+            output(k->dest[m], m, 0);
+    }
     memset(k, 0, sizeof *k);
 }
 static void route(Keyboard *k, unsigned mask, bool rust, int code, int value) {
     if (code < 0 || code >= KEY_CNT || value == 2)
         return;
-    bool mod = modbit(code) != 0;
+    enum Route to = k->dest[code];
     if (!value) {
-        if (!k->held[code])
-            return;
-        if (mod && !k->used[code]) {
-            output(LOCAL, code, 1);
-            output(LOCAL, code, 0);
-        } else if (k->dest[code])
-            output(k->dest[code], code, 0);
+        if (to)
+            output(to, code, 0);
         k->dest[code] = NONE;
-        k->held[code] = k->used[code] = false;
         return;
     }
-    if (k->held[code])
+    if (to)
         return;
-    k->held[code] = true;
-    if (mod)
-        return;
-    int mods = 0;
-    for (size_t i = 0; i < COUNT(modifiers); i++)
-        if (k->held[modifiers[i]])
-            mods |= modbit(modifiers[i]);
-    enum Route to = listed(mask, mods, code) ? (rust ? REMOTE : DROP) : LOCAL;
-    for (size_t i = 0; i < COUNT(modifiers); i++) {
-        int m = modifiers[i];
-        if (!k->held[m])
-            continue;
-        k->used[m] = true;
-        if (k->dest[m] == to)
-            continue;
-        if (k->dest[m])
-            output(k->dest[m], m, 0);
-        output(to, m, 1);
-        k->dest[m] = to;
+    // A modifier has a lifetime of its own, including while moving the mouse.
+    // Never release and re-press it when the next key selects another rule.
+    if (modbit(code))
+        to = rust ? REMOTE : LOCAL;
+    else {
+        int mods = 0;
+        for (size_t i = 0; i < COUNT(modifiers); i++)
+            if (k->dest[modifiers[i]])
+                mods |= modbit(modifiers[i]);
+        if (listed(mask, mods, code))
+            to = rust ? REMOTE : DROP;
+        else
+            to = rust && mods ? PASSTHROUGH : LOCAL;
     }
     k->dest[code] = to;
     output(to, code, 1);
