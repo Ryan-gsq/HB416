@@ -2,19 +2,29 @@
 #include <assert.h>
 #include <stdio.h>
 static int count[16], held;
-static double dx, dy, zoom;
+static double dx, dy, zoom, peak;
+enum { PINCH = 12, LIFT = 13 };
+static Point center;
+void pinch(double scale, Point offset) {
+    count[scale ? PINCH : LIFT]++;
+    zoom = scale;
+    center = offset;
+}
 void emit(Action a, double x, double y) {
     count[a]++;
     if (a == LEFT) {
         assert(held != (int)x);
         held = x;
     }
+    if (a == FINE_WHEEL) {
+        peak = fmax(peak, fmax(fabs(x), fabs(y)));
+        dx += x / SUBSTEPS;
+        dy += y / SUBSTEPS;
+    }
     if (a == WHEEL || a == MOVE) {
         dx += x;
         dy += y;
     }
-    if (a == PINCH)
-        zoom = x;
 }
 static Pad s;
 static void feed(int n, double x, double y, double span, int t) {
@@ -26,11 +36,69 @@ static void feed(int n, double x, double y, double span, int t) {
 static void reset(void) {
     assert(!held);
     s = (Pad){0};
-    dx = dy = zoom = 0;
+    peak = dx = dy = zoom = 0;
     for (int i = 0; i < 16; i++)
         count[i] = 0;
 }
+static double local_scroll(int percent, int frames, int dt) {
+    reset();
+    opt = INITIAL_OPTIONS;
+    opt.scroll = percent;
+    s.scrollMode = LOCAL_SMOOTH;
+    for (int i = 0; i <= frames; i++)
+        feed(2, 50, 10 + 16. * i / frames, 22, 100 + i * dt);
+    double heldDistance = dy;
+    double now = 100 + (frames + 1) * dt;
+    UP(now);
+    for (int i = 1; i <= 100; i++)
+        coast(&s, now + i * 12);
+    assert(!count[WHEEL] && !count[LEFT] && !count[RIGHT]);
+    assert(peak <= MAX_SUBSTEPS);
+    if (frames == 50)
+        assert(heldDistance == dy);
+    return dy;
+}
+static void scroll_and_pan_test(void) {
+    double slow = local_scroll(20, 50, 20), normal = local_scroll(100, 50, 20),
+           fast = local_scroll(250, 50, 20);
+    assert(slow > 0 && fabs(slow * 5 - normal) < .08 && fabs(fast - 2.5 * normal) < .06);
+    assert(peak < 10 && count[FINE_WHEEL] > 35);
+    assert(local_scroll(100, 6, 20) < 3.3);
+    assert(local_scroll(100, 3, 5) <= 3. * MAX_SUBSTEPS / SUBSTEPS);
+    reset();
+    s.scrollMode = LOCAL_SMOOTH;
+    feed(2, 30, 30, 20, 10);
+    feed(2, 30, 34, 20, 30);
+    double before = dy;
+    feed(2, 30, 0, 20, 50);
+    UP(60);
+    coast(&s, 75);
+    assert(dy == before);
+    reset();
+    s.scrollMode = LOCAL_SMOOTH;
+    feed(2, 50, 30, 20, 10);
+    feed(2, 50, 30, 30, 35);
+    feed(2, 55, 27, 36, 55);
+    assert(zoom == 1.8 && center.x == 5 && center.y == -3);
+    feed(2, 45, 35, 36, 75);
+    assert(zoom == 1.8 && center.x == -5 && center.y == 5);
+    UP(90);
+    assert(count[LIFT] == 1 && !count[WHEEL] && !count[FINE_WHEEL]);
+    feed(2, 50, 30, 20, 140);
+    feed(2, 50, 27, 20, 160);
+    UP(170);
+    assert(dy < 0 && count[FINE_WHEEL] && !count[RIGHT]);
+    reset();
+    s.scrollMode = LOCAL_WHEEL;
+    for (int i = 0; i <= 15; i++)
+        F(2, 0, i * 4, 100 + i * 10);
+    UP(260);
+    assert(dy > 0 && dy <= 2 && !norm(s.speed));
+    reset();
+    opt = INITIAL_OPTIONS;
+}
 int main(void) {
+    scroll_and_pan_test();
     reset();
     F(1, 0, 0, 10);
     UP(100);

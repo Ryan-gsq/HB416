@@ -11,11 +11,17 @@ typedef struct {
     int n;
     bool click;
 } Frame;
-typedef enum { MOVE, LEFT, RIGHT, WHEEL, PINCH, LIFT, HOME, RECENTS, PREV, NEXT } Action;
+typedef enum { MOVE, LEFT, RIGHT, WHEEL, FINE_WHEEL, HOME, RECENTS, PREV, NEXT } Action;
 void emit(Action, double, double);
+void pinch(double scale, Point offset);
+typedef enum { REMOTE_WHEEL, LOCAL_SMOOTH, LOCAL_WHEEL } ScrollMode;
+enum { SUBSTEPS = 64, MAX_SUBSTEPS = 24 };
 typedef enum { IDLE, POINT, PAIR, SCROLL, ZOOM, TRIPLE, DRAG, BLOCK } Mode;
 typedef struct {
     Mode mode;
+    ScrollMode scrollMode;
+    double wheelTime;
+    int samples;
     int fingers;
     double start, last, tap, muted, span, travel;
     Point origin, prev, residual, wheel, speed;
@@ -30,7 +36,7 @@ static void left(Pad *s, bool down) {
 }
 static void end_motion(Pad *s) {
     if (s->mode == ZOOM)
-        emit(LIFT, 0, 0);
+        pinch(0, (Point){0});
     left(s, false);
     s->mode = BLOCK;
     s->second = false;
@@ -52,26 +58,65 @@ static void integral(Point *r, Action a, double x, double y) {
     r->x -= dx;
     r->y -= dy;
 }
+// Integrate distances, not event counts. The Android adapter supports 1/64 of a
+// wheel step. Remote clients that normalize each event to one line keep whole ticks.
+static void scroll_by(Pad *s, Point delta, double now) {
+    bool remote = s->scrollMode == REMOTE_WHEEL;
+    double scale = (opt.natural ? 1 : -1) * opt.scroll / (remote ? 320. : 800.);
+    double x = -delta.x * scale, y = delta.y * scale;
+
+    if (remote) {
+        integral(&s->wheel, WHEEL, x, y);
+        return;
+    }
+    if (s->scrollMode == LOCAL_SMOOTH) {
+        // Saturate a single sample without queuing a tail after the fingers stop.
+        integral(&s->wheel, FINE_WHEEL, fmax(-MAX_SUBSTEPS, fmin(MAX_SUBSTEPS, x * SUBSTEPS)),
+                 fmax(-MAX_SUBSTEPS, fmin(MAX_SUBSTEPS, y * SUBSTEPS)));
+        return;
+    }
+    // A coarse fallback is needed on ROMs without fractional pointer events.
+    s->wheel.x = fmax(-1, fmin(1, s->wheel.x + x));
+    s->wheel.y = fmax(-1, fmin(1, s->wheel.y + y));
+    if (now - s->wheelTime >= 100 && (fabs(s->wheel.x) >= 1 || fabs(s->wheel.y) >= 1)) {
+        integral(&s->wheel, WHEEL, 0, 0);
+        s->wheelTime = now;
+    }
+}
 static void coast(Pad *s, double now) {
     if (s->mode != IDLE || !norm(s->speed))
         return;
     double dt = now - s->last;
     if (dt <= 0)
         return;
-    if (!opt.inertia) {
+    if (!opt.inertia || dt >= 100) {
         s->speed = (Point){0};
         return;
     }
-    double tau = 1.55 * opt.inertia;
-    double decay = exp(-dt / tau);
-    double t = tau * (1 - decay);
-    if (dt < 100)
-        integral(&s->wheel, WHEEL, s->speed.x * t, s->speed.y * t);
+    double tau = (s->scrollMode == REMOTE_WHEEL ? 1.55 : .60) * opt.inertia;
+    double decay = exp(-dt / tau), t = tau * (1 - decay);
+    scroll_by(s, (Point){s->speed.x * t, s->speed.y * t}, now);
     s->speed.x *= decay;
     s->speed.y *= decay;
-    if (dt >= 100 || norm(s->speed) < .002)
+    if (norm(s->speed) < (s->scrollMode == REMOTE_WHEEL ? .64 / opt.scroll : .006))
         s->speed = (Point){0};
     s->last = now;
+}
+static void finish_scroll(Pad *s, double now) {
+    double speed = norm(s->speed);
+    bool remote = s->scrollMode == REMOTE_WHEEL;
+    bool fling = remote ? speed * opt.scroll / 320. >= .009
+                        : (s->scrollMode == LOCAL_SMOOTH && s->samples >= 3 &&
+                           now - s->start >= 45 && speed >= .115);
+    if (!fling || !opt.inertia || now - s->last > (remote ? 65 : 42)) {
+        s->speed = (Point){0};
+        return;
+    }
+    // Limit local coasting distance even when data was batched by Bluetooth.
+    if (!remote && speed > .16) {
+        s->speed.x *= .16 / speed;
+        s->speed.y *= .16 / speed;
+    }
 }
 static void frame(Pad *s, Frame f, double now) {
     int n = f.n;
@@ -91,9 +136,9 @@ static void frame(Pad *s, Frame f, double now) {
             return;
         }
         if (s->mode == ZOOM)
-            emit(LIFT, 0, 0);
-        if (s->mode == SCROLL && (now - s->last > 65 || norm(s->speed) < .009))
-            s->speed = (Point){0};
+            pinch(0, (Point){0});
+        if (s->mode == SCROLL)
+            finish_scroll(s, now);
         if (opt.tap && s->mode == POINT && !s->down && now - s->start < 210 && s->travel < 1.6) {
             left(s, true);
             s->tap = now;
@@ -107,6 +152,10 @@ static void frame(Pad *s, Frame f, double now) {
         s->mode = IDLE;
         s->fingers = 0;
         s->last = now;
+        return;
+    }
+    if (s->mode == ZOOM && n != 2) {
+        end_motion(s);
         return;
     }
     if (s->mode == BLOCK && s->fingers)
@@ -136,6 +185,7 @@ static void frame(Pad *s, Frame f, double now) {
         s->fingers = n;
         s->origin = s->prev = c;
         s->travel = 0;
+        s->samples = 0;
         s->span = span;
         s->mode = n == 1 ? POINT : n == 2 ? PAIR : TRIPLE;
         if (s->second)
@@ -178,24 +228,35 @@ static void frame(Pad *s, Frame f, double now) {
         double stretch = fabs(span - s->span);
         if (stretch > 2 && stretch > 1.3 * s->travel && s->span > 1) {
             s->mode = ZOOM;
-            emit(PINCH, 1, 0);
+            pinch(1, (Point){0});
         } else if (s->travel >= 1.7 && s->travel >= stretch * .65) {
             s->mode = SCROLL;
-            d = total;
+            if (s->scrollMode == REMOTE_WHEEL)
+                d = total;
         }
     }
     if (s->mode == ZOOM)
-        emit(PINCH, fmax(.12, fmin(2.8, pow(span / s->span, opt.zoom * .01))), 0);
+        pinch(fmax(.12, fmin(2.8, pow(span / s->span, opt.zoom * .01))), total);
     if (s->mode == SCROLL) {
-        double scale = (opt.natural ? 1 : -1) * opt.scroll / 320.;
-        double x = -d.x * scale, y = d.y * scale;
-        if (fabs(x) < fabs(y) * .32)
-            x = 0;
-        if (fabs(y) < fabs(x) * .32)
-            y = 0;
-        integral(&s->wheel, WHEEL, x, y);
-        s->speed.x = .55 * s->speed.x + .45 * x / dt;
-        s->speed.y = .55 * s->speed.y + .45 * y / dt;
+        // Slot replacement or a dropped contact can teleport the centroid.
+        if (s->scrollMode != REMOTE_WHEEL && norm(d) > 12) {
+            s->speed = s->wheel = (Point){0};
+            s->samples = 0;
+        } else {
+            if (fabs(d.x) < fabs(d.y) * .32)
+                d.x = 0;
+            if (fabs(d.y) < fabs(d.x) * .32)
+                d.y = 0;
+            scroll_by(s, d, now);
+            if (s->scrollMode != REMOTE_WHEEL && dt > 65) {
+                s->speed = (Point){0};
+                s->samples = 0;
+            } else {
+                ++s->samples;
+                s->speed.x = .55 * s->speed.x + .45 * d.x / dt;
+                s->speed.y = .55 * s->speed.y + .45 * d.y / dt;
+            }
+        }
     }
     s->prev = c;
     s->last = now;

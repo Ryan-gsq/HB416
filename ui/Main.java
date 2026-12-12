@@ -102,7 +102,10 @@ public class Main extends Activity {
                                })
             .show();
     }
+    final Handler settingsHandler = new Handler(Looper.getMainLooper());
+    final Runnable commitSettings = this::save;
     void save() {
+        settingsHandler.removeCallbacks(commitSettings);
         if (c.save())
             Engine.refresh();
         else
@@ -115,8 +118,8 @@ public class Main extends Activity {
             c.apps.size() == 1 && c.apps.contains(Config.RUST) ? "RustDesk"
                                                                : c.apps.size() + " 个应用",
             this::chooseApps);
-        note("仅在选中的应用处于前台时，按物理键位转发 HB416 输入。适合 RustDesk " +
-             "等远控应用。普通应用可能无法识别部分快捷键。");
+        note("仅在选中的应用处于前台时，按物理键位转发 HB416 输入。适合 RustDesk "
+             + "等远控应用。普通应用可能无法识别部分快捷键。");
         int cmd = Arrays.asList(Options.id).indexOf("cmd");
         toggle(group("按键映射"), Options.label[cmd], c.values[cmd] == 1, () -> c.values[cmd] ^= 1);
         note("使用 HB416 的 HID 0x07 / 0xB1 键作为左 "
@@ -279,6 +282,9 @@ public class Main extends Activity {
                 public void onProgressChanged(SeekBar v, int x, boolean user) {
                     if (user) {
                         c.values[j] = x;
+                        // Keyboard and accessibility adjustments do not call onStopTrackingTouch.
+                        settingsHandler.removeCallbacks(commitSettings);
+                        settingsHandler.postDelayed(commitSettings, 200);
                         val.setText(x + Options.unit[j]);
                     }
                 }
@@ -286,7 +292,8 @@ public class Main extends Activity {
                 public void onStopTrackingTouch(SeekBar v) { save(); }
             });
         }
-        note("松手后应用新数值。100% 对应原版手感。");
+        note("本地应用使用细分滚动，快速甩动才有惯性。RustDesk " +
+             "保留原滚轮。捏合后保持双指接触可平移，抬手后恢复滚动。");
     }
     void render() {
         body.removeAllViews();
@@ -360,6 +367,8 @@ public class Main extends Activity {
         Engine.observe(this::update);
     }
     protected void onPause() {
+        if (settingsHandler.hasCallbacks(commitSettings))
+            save();
         Engine.observe(null);
         super.onPause();
     }

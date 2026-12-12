@@ -20,8 +20,9 @@ compile bridge.c "$native"
 rsvg-convert -w 432 -h 432 ui/mark.svg >ui/res/drawable-nodpi/mark.png
 "$bt/aapt2" compile --dir ui/res -o "$w/res.zip"
 "$bt/aapt2" link -o "$w/app.apk" --manifest ui/AndroidManifest.xml -I "$jar" "$w/res.zip"
-javac -source 11 -target 11 -Xlint:-options -classpath "$jar" -d "$w/classes" ui/*.java
-"$bt/d8" --min-api 29 --lib "$jar" --output "$w" "$w"/classes/local/hb416/settings/*.class
+javac -source 11 -target 11 -Xlint:-options -classpath "$jar" -d "$w/stubs" stubs/android/view/*.java
+javac -source 11 -target 11 -Xlint:-options -classpath "$jar:$w/stubs" -d "$w/classes" ui/*.java
+"$bt/d8" --min-api 29 --lib "$jar" --classpath "$w/stubs" --output "$w" "$w"/classes/local/hb416/settings/*.class
 (cd "$w" && zip -q app.apk classes.dex lib/arm64-v8a/libhb416.so)
 "$bt/zipalign" -f 4 "$w/app.apk" "$w/aligned.apk"
 key="$HOME/.android/hb416-local.jks"
@@ -36,7 +37,7 @@ if [ "${1:-}" = "--device-test" ]; then
     trap 'adb shell "rm -f $remote/test $remote/keys.jar; rmdir $remote" || true; rm -rf "$w"' EXIT
     javac -source 11 -target 11 -Xlint:-options -classpath "$jar:$w/classes" -d "$w/classes" tests/KeyEventTest.java
     pkg="$w/classes/local/hb416/settings"
-    "$bt/d8" --min-api 29 --lib "$jar" --output "$w/keys.jar" "$pkg/Router.class" "$pkg/KeyEventTest.class"
+    "$bt/d8" --min-api 29 --lib "$jar" --classpath "$w/stubs" --output "$w/keys.jar" "$pkg/Pointer.class" "$pkg/Router.class" "$pkg/KeyEventTest.class"
     adb push "$w/keys.jar" "$remote/keys.jar"
     adb shell "CLASSPATH='$remote/keys.jar' app_process /system/bin local.hb416.settings.KeyEventTest"
     for source in replay.c key_test.c; do

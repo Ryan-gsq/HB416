@@ -11,6 +11,16 @@ static Keyboard keys;
 static Settings prefs;
 static const char *apk;
 static pid_t child = -1;
+static bool fractional;
+static ScrollMode scroll_mode(void) {
+    if (focus == 1 || (focus == 2 && prefs.selected && prefs.enabled))
+        return REMOTE_WHEEL;
+    return fractional && channel >= 0 ? LOCAL_SMOOTH : LOCAL_WHEEL;
+}
+static void send_packet(const unsigned char packet[4]) {
+    if (send(channel, packet, 4, MSG_NOSIGNAL | MSG_DONTWAIT) != 4)
+        failed = true;
+}
 static void output(enum Route to, int code, int value) {
     if (to == LOCAL) {
         send_ev(clonefd, EV_KEY, code, value);
@@ -18,8 +28,7 @@ static void output(enum Route to, int code, int value) {
     } else if (to == REMOTE) {
         unsigned char msg[] = {window_id, (unsigned char)(code >> 8), (unsigned char)code,
                                (unsigned char)value};
-        if (send(channel, msg, sizeof msg, MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof msg)
-            failed = true;
+        send_packet(msg);
     }
 }
 static void swipe(int index) {
@@ -158,6 +167,19 @@ static void change_focus(int kb, int next) {
     status_focus();
 }
 static void window_changed(int kb, const char *line) {
+    if (line[0] == 'S') {
+        fractional = !strcmp(line, "S 1");
+        return;
+    }
+    if (line[0] == 'D') {
+        int r, w, h;
+        if (sscanf(line, "D %d %d %d", &r, &w, &h) == 3 && r >= 0 && r <= 3 && w > 0 && h > 0) {
+            rotation = r;
+            screenWidth = w;
+            screenHeight = h;
+        }
+        return;
+    }
     unsigned generation;
     int kind, offset = 0;
     if (sscanf(line, "%u %d:%n", &generation, &kind, &offset) != 2 || !offset || generation > 255 ||
@@ -171,7 +193,7 @@ static void window_changed(int kb, const char *line) {
 static void stop_router(int kb) {
     if (native_cmd)
         map_b1(kb, false);
-    native_cmd = false;
+    native_cmd = fractional = false;
     release_keyboard(kb);
     foreground[0] = 0;
     focus = 0;

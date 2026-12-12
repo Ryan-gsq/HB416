@@ -17,9 +17,10 @@ public final class Router {
     private Object packages;
     private Method packageUid;
     private int uid = -1;
+    private Pointer pointer;
     private int generation;
     Object manager;
-    Method inject;
+    Method inject, scrollInject;
 
     static BufferedReader lines(java.lang.Process p) {
         return new BufferedReader(new InputStreamReader(p.getInputStream()));
@@ -68,7 +69,7 @@ public final class Router {
         if (pkg.isEmpty())
             return -1;
         int id = (Integer)packageUid.invoke(packages, pkg, 0, 0);
-        return id >= 10000 ? id : -1;
+        return id >= 1000 ? id : -1;
     }
     synchronized void focus(String window) throws Exception {
         String pkg = packageOf(window);
@@ -76,7 +77,10 @@ public final class Router {
         uid = resolve(pkg);
         Arrays.fill(started, 0);
         heldSides = 0;
-        int kind = uid < 0 ? 0 : PKG.equals(pkg) ? 1 : 2;
+        int kind = uid < 10000 ? 0 : PKG.equals(pkg) ? 1 : 2;
+        if (pointer != null)
+            pointer.geometry();
+        System.out.println(pointer != null && uid >= 0 ? "S 1" : "S 0");
         System.out.print(generation + " " + kind + ":" + pkg + "\n");
         System.out.flush();
     }
@@ -179,7 +183,26 @@ public final class Router {
     }
     // Never redirect a queued key or a cleanup release into a different window.
     synchronized void send(int window, int scan, int value) throws Exception {
-        if (scan >= logical.length || uid < 0 || generation != window)
+        if (uid < 0 || generation != window)
+            return;
+        if ((scan >> 8) == 0xff) {
+            if (pointer == null)
+                return;
+            MotionEvent e =
+                pointer.scroll((byte)scan / 64f, (byte)value / 64f, SystemClock.uptimeMillis());
+            try {
+                // Like REL_WHEEL, scrolling is hit-tested under the pointer. A UID-bound
+                // injection rejects the system gesture observers on hovered windows.
+                if (!(Boolean)scrollInject.invoke(manager, e, 1))
+                    System.out.println("S 0");
+            } catch (ReflectiveOperationException reject) {
+                System.out.println("S 0");
+            } finally {
+                e.recycle();
+            }
+            return;
+        }
+        if (scan >= logical.length || uid < 10000)
             return;
         KeyEvent e = event(scan, value, SystemClock.uptimeMillis());
         if (e != null && !(Boolean)inject.invoke(manager, e, 1, uid))
@@ -196,6 +219,13 @@ public final class Router {
                 throw new AssertionError();
             System.err.println("Focus parsing, targeted input API and key layout ready");
             return;
+        }
+        try {
+            r.scrollInject =
+                r.manager.getClass().getMethod("injectInputEvent", InputEvent.class, int.class);
+            r.pointer = Pointer.open(r.manager);
+        } catch (Exception | LinkageError unavailable) {
+            System.err.println("Fractional scroll unavailable: " + unavailable);
         }
         Thread watcher = new Thread(r::watch);
         watcher.setDaemon(true);

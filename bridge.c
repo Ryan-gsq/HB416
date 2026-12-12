@@ -67,7 +67,24 @@ error:
     close(fd);
     return -1;
 }
-static void pinch(double scale) {
+static int rotation = 0, screenWidth = 1080, screenHeight = 2400;
+void pinch(double scale, Point offset) {
+    // The multitouch device uses natural display coordinates. Undo Android's
+    // display rotation, then clamp the pair as a unit to preserve its spacing.
+    double unit = 32768. * fmin(screenWidth, screenHeight) / 64.;
+    double x = offset.x * unit / screenWidth, y = offset.y * unit / screenHeight;
+    if (rotation & 1) {
+        double tmp = x;
+        x = -y;
+        y = tmp;
+    }
+    if (rotation >= 2) {
+        x = -x;
+        y = -y;
+    }
+    double radius = 4500 * scale;
+    int cx = 16384 + fmax(radius - 16000, fmin(16000 - radius, x));
+    int cy = 16384 + fmax(-16000, fmin(16000, y));
     bool active = scale > 0;
     if (active != pinching)
         send_ev(touch, EV_KEY, BTN_TOUCH, active);
@@ -76,8 +93,8 @@ static void pinch(double scale) {
         if (active != pinching)
             send_ev(touch, EV_ABS, ABS_MT_TRACKING_ID, active ? i + 1 : -1);
         if (active) {
-            send_ev(touch, EV_ABS, ABS_MT_POSITION_X, 16384 + (i ? 1 : -1) * 4500 * scale);
-            send_ev(touch, EV_ABS, ABS_MT_POSITION_Y, 16384);
+            send_ev(touch, EV_ABS, ABS_MT_POSITION_X, cx + (i ? 1 : -1) * radius);
+            send_ev(touch, EV_ABS, ABS_MT_POSITION_Y, cy);
         }
     }
     pinching = active;
@@ -90,17 +107,18 @@ void emit(Action a, double x, double y) {
     case RIGHT:
         send_ev(mouse, EV_KEY, a == LEFT ? BTN_LEFT : BTN_RIGHT, x);
         break;
-    case MOVE:
+    case FINE_WHEEL: {
+        unsigned char msg[] = {window_id, 0xff, (unsigned char)(int)x, (unsigned char)(int)y};
+        send_packet(msg);
+        return;
+    }
     case WHEEL:
+    case MOVE:
         if (x)
             send_ev(mouse, EV_REL, a == MOVE ? REL_X : REL_HWHEEL, x);
         if (y)
             send_ev(mouse, EV_REL, a == MOVE ? REL_Y : REL_WHEEL, y);
         break;
-    case PINCH:
-    case LIFT:
-        pinch(x);
-        return;
     case HOME:
     case RECENTS:
     case PREV:
@@ -113,6 +131,7 @@ void emit(Action a, double x, double y) {
 #define HAS(bits, i) ((bits)[(i) / 8] & (1u << ((i) % 8)))
 typedef struct {
     int fd, slot, base;
+    bool monotonic;
     struct input_absinfo x, y;
     struct {
         int x, y;
@@ -154,7 +173,9 @@ static int discover(Device *d, int *keyboard, bool inspect) {
                 name, id.vendor, id.product, kb, mt, mt ? slots.maximum - slots.minimum + 1 : 0,
                 x.minimum, x.maximum, y.minimum, y.maximum);
         if (!inspect && mt && !kb && !HAS(keys, KEY_ENTER) && d->fd < 0) {
+            int clockId = CLOCK_MONOTONIC;
             *d = (Device){.fd = fd,
+                          .monotonic = ioctl(fd, EVIOCSCLOCKID, &clockId) == 0,
                           .base = slots.minimum,
                           .x = x,
                           .y = y,
@@ -166,6 +187,32 @@ static int discover(Device *d, int *keyboard, bool inspect) {
             close(fd);
     }
     return matched;
+}
+// Protocol B keeps per-slot X/Y across lifts. Linux omits unchanged axes, even
+// on the first new touch after the process attached to an existing device.
+static void prime_slots(Device *d, Pad *s) {
+    struct input_absinfo slot;
+    if (!axis(d->fd, ABS_MT_SLOT, &slot))
+        return;
+    d->slot = slot.value - slot.minimum;
+    const int axes[] = {ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID};
+    for (size_t j = 0; j < COUNT(axes); j++) {
+        int32_t values[1 + COUNT(d->slotdata)] = {axes[j]};
+        if (ioctl(d->fd, EVIOCGMTSLOTS(sizeof values), values) < 0)
+            continue;
+        for (int i = 0; i <= slot.maximum - slot.minimum && i < (int)COUNT(d->slotdata); i++) {
+            int v = values[i + 1];
+            if (axes[j] == ABS_MT_POSITION_X)
+                d->slotdata[i].x = v;
+            if (axes[j] == ABS_MT_POSITION_Y)
+                d->slotdata[i].y = v;
+            if (axes[j] == ABS_MT_TRACKING_ID && v >= 0) {
+                d->slotdata[i].active = true;
+                s->mode = BLOCK;
+                s->fingers++;
+            }
+        }
+    }
 }
 static void report(Device *d, Pad *s, double now) {
     Frame f = {.click = d->click};
@@ -180,6 +227,7 @@ static void report(Device *d, Pad *s, double now) {
             (Point){(d->slotdata[i].x - d->x.minimum) * 149. / (d->x.maximum - d->x.minimum),
                     (d->slotdata[i].y - d->y.minimum) * 68. / (d->y.maximum - d->y.minimum)};
     }
+    s->scrollMode = scroll_mode();
     if (f.n == 3 && s->fingers != 3)
         s->no_drag = !prefs.drag;
     frame(s, f, now);
@@ -188,7 +236,7 @@ static bool process(Device *d, Pad *s, struct input_event e) {
     if (e.type == EV_SYN && e.code == SYN_DROPPED)
         return false;
     if (e.type == EV_SYN && e.code == SYN_REPORT)
-        report(d, s, millis());
+        report(d, s, d->monotonic ? e.time.tv_sec * 1000. + e.time.tv_usec / 1000. : millis());
     if (e.type == EV_KEY && e.code == BTN_LEFT)
         d->click = e.value;
     if (e.type != EV_ABS)
@@ -259,6 +307,7 @@ static void run(Device *d, int kb) {
         perror("EVIOCGRAB");
         goto done;
     }
+    prime_slots(d, &s);
     puts("HB:online");
     fprintf(stderr, "HB416 active\n");
     struct pollfd p[] = {{kb, POLLIN, 0}, {d->fd, POLLIN, 0}, {channel, POLLIN, 0}, {0, POLLIN, 0}};
@@ -275,6 +324,7 @@ static void run(Device *d, int kb) {
         if (p[3].revents) {
             if (!control())
                 break;
+            s.speed = s.wheel = (Point){0};
             sync_mapping(kb);
             change_focus(kb, focus);
         }
@@ -289,8 +339,13 @@ static void run(Device *d, int kb) {
             for (ssize_t j = 0; j < n; j++) {
                 if (buf[j] == '\n') {
                     line[used] = 0;
-                    if (used)
+                    if (used) {
+                        if (s.mode != IDLE)
+                            end_motion(&s);
+                        s.speed = s.wheel = (Point){0};
                         window_changed(kb, line);
+                        s.scrollMode = scroll_mode();
+                    }
                     used = 0;
                 } else if (used < sizeof line - 1)
                     line[used++] = buf[j];

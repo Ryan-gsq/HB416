@@ -32,7 +32,27 @@ static void expect_packet(int fd, int code, int value) {
     assert(packet[0] == window_id && packet[1] == (code >> 8) && packet[2] == (code & 255) &&
            packet[3] == value);
 }
+static void motion_test(void) {
+    int remote[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, remote) == 0);
+    channel = remote[1];
+    window_id = 32;
+    focus = 2;
+    window_changed(-1, "S 1");
+    assert(scroll_mode() == LOCAL_SMOOTH);
+    emit(FINE_WHEEL, -3, 4);
+    expect_packet(remote[0], 0xfffd, 4);
+    focus = 1;
+    assert(scroll_mode() == REMOTE_WHEEL);
+    focus = 2;
+    window_changed(-1, "S 0");
+    assert(scroll_mode() == LOCAL_WHEEL);
+    close(channel);
+    close(remote[0]);
+    channel = -1;
+}
 int main(void) {
+    motion_test();
     int m[2], t[2];
     assert(pipe(m) == 0 && pipe(t) == 0);
     mouse = m[1];
